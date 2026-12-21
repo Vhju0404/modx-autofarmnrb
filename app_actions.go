@@ -355,7 +355,7 @@ func (a *App) handleTelegramTest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	err := notify.SendTelegram(cfg.TelegramToken, cfg.TelegramChatID,
-		"✅ Kết nối thử nghiệm thành công từ MOD X · H TEAM — Auto Farm NR Băng & Gom Túi v1.0.0")
+		"✅ Kết nối thử nghiệm thành công từ MOD X · H TEAM — Auto Farm NR Băng & Gom Túi v1.0.1")
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return

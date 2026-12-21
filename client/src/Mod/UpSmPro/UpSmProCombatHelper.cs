@@ -509,6 +509,9 @@ namespace Mod.UpSmPro
             if (id == 77 || id == 861) { isGem = true; consumesSlot = false; return cfg.AutoPickGems || cfg.PickAll; }
             if (id == 188 || id == 189 || id == 190 || type == 9) { consumesSlot = false; return cfg.AutoPickGold || cfg.PickAll; }
             if (id == UpSmProConfig.ItemGoldBar || NrbInventory.IsNrbProtectedId(id, cfg.NrbPouchItemIds)) { isRare = true; return true; }
+            // Chống vòng lặp vứt xong lại nhặt lên: nếu ID nằm trong danh sách tự vứt (và không phải đồ bảo vệ) -> tuyệt đối bỏ qua!
+            if (cfg.AutoDropItems && cfg.DropItemIds != null && cfg.DropItemIds.Contains(id) && !UpSmProShopAndBag.IsProtectedDropItem(id, type))
+                return false;
             if (cfg.PickItemIds != null && cfg.PickItemIds.Contains(id)) return true;
             // Trang bị rơi (Áo 0, Quần 1, Găng 2, Giày 3, Rađa 4) -> nhặt để kiểm tra SKH / Sao trong túi
             if (type >= 0 && type <= 4 && (cfg.KeepAllSkh || cfg.MinKeepStars > 0)) return true;

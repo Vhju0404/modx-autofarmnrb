@@ -49,10 +49,26 @@
     if (fb) fb.style.display = s.flash_proxy_enabled ? "inline-flex" : "none";
   }
 
+  let _pointerBusy = false;
+  let _pointerTimer = null;
+  let _pendingRender = false;
+  let _lastSoftRenderAt = 0;
+
   function renderActiveTab(force = false) {
     renderHeader();
+    if (!force && _pointerBusy) {
+      _pendingRender = true;
+      return;
+    }
+    const now = Date.now();
+    if (!force && APP_STATE.activeTab === "accounts" && now - _lastSoftRenderAt < 400) {
+      _pendingRender = true;
+      return;
+    }
+    _pendingRender = false;
+    _lastSoftRenderAt = now;
     switch (APP_STATE.activeTab) {
-      case "accounts": TAB_ACCOUNTS.render(); break;
+      case "accounts": TAB_ACCOUNTS.render(force); break;
       case "gom": TAB_GOM.render(force); break;
       case "train": TAB_TRAIN.render(force); break;
       case "proxies": TAB_PROXIES.render(force); break;
@@ -107,6 +123,23 @@
       API.startAccounts({ all: true, headless: true }).then((r) => FMT.toast(`Đang chạy ${r.started || 0} phiên ẩn (Rust IOCP)`, "success")).catch((e) => FMT.toast(e.message, "error"));
     document.getElementById("btnStopAll").onclick = () =>
       API.stopAccounts({ all: true }).then(() => FMT.toast("Đã dừng toàn bộ tài khoản", "info"));
+
+    // Khóa tạm SSE DOM re-render khi đang nhấn chuột để không bao giờ nuốt cú click trên nút/checkbox QLTK
+    const releasePointer = () => {
+      if (_pointerTimer) { clearTimeout(_pointerTimer); _pointerTimer = null; }
+      if (!_pointerBusy) return;
+      _pointerBusy = false;
+      if (_pendingRender) {
+        setTimeout(() => { if (!_pointerBusy && _pendingRender) renderActiveTab(true); }, 60);
+      }
+    };
+    window.addEventListener("pointerdown", () => {
+      _pointerBusy = true;
+      if (_pointerTimer) clearTimeout(_pointerTimer);
+      _pointerTimer = setTimeout(releasePointer, 1500);
+    }, true);
+    window.addEventListener("pointerup", releasePointer, true);
+    window.addEventListener("pointercancel", releasePointer, true);
 
     document.getElementById("modalBackdrop").onclick = (e) => {
       if (e.target.id === "modalBackdrop") MODALS.close();

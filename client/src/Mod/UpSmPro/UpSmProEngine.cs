@@ -56,7 +56,10 @@ namespace Mod.UpSmPro
         private long lastObservedPower;
         private int lastTargetMobId = -1;
         private int sameMobMissCount;
+        private int moveMobStuckTicks;
         private readonly HashSet<int> lastAttackMobIds = new HashSet<int>();
+        private readonly Dictionary<int, long> recentAttackedMobs = new Dictionary<int, long>();
+        private const long MobKillCreditWindowMs = 2200L;
         private long lastLootAtMs;
         private long wrongZoneSinceAtMs;
         private long manualZonePanelSeenAtMs;
@@ -100,6 +103,8 @@ namespace Mod.UpSmPro
             ResetNrbSession();
             activeShopTask = BagShopTask.None;
             lastAttackMobIds.Clear();
+            recentAttackedMobs.Clear();
+            moveMobStuckTicks = 0;
             lastObservedPower = 0;
             lastAttackMonoMs = -1L;
             lastSkillAttackMonoMs.Clear();
@@ -120,8 +125,9 @@ namespace Mod.UpSmPro
         public void OnMobDamaged(int mobId)
         {
             long now = Environment.TickCount64;
-            if (lastAttackAtMs > 0 && now - lastAttackAtMs <= 650L
-                && (lastAttackMobIds.Contains(mobId) || (lastAttackMobIds.Count == 0 && BossRadar.CountOtherPlayersInMap() == 0)))
+            bool tracked = recentAttackedMobs.TryGetValue(mobId, out long atkMs) && now - atkMs <= MobKillCreditWindowMs;
+            if (tracked || (lastAttackAtMs > 0 && now - lastAttackAtMs <= 900L
+                && (lastAttackMobIds.Contains(mobId) || (lastAttackMobIds.Count == 0 && BossRadar.CountOtherPlayersInMap() == 0))))
             {
                 lastHitConfirmAtMs = now;
             }
@@ -130,9 +136,12 @@ namespace Mod.UpSmPro
         public void OnMobKilled(int mobId)
         {
             long now = Environment.TickCount64;
-            if (lastAttackAtMs > 0 && now - lastAttackAtMs <= 650L
-                && (lastAttackMobIds.Contains(mobId) || (lastAttackMobIds.Count == 0 && BossRadar.CountOtherPlayersInMap() == 0)))
+            bool tracked = recentAttackedMobs.TryGetValue(mobId, out long atkMs) && now - atkMs <= MobKillCreditWindowMs;
+            bool soloAoe = !tracked && lastAttackAtMs > 0 && now - lastAttackAtMs <= MobKillCreditWindowMs
+                && lastAttackMobIds.Count == 0 && BossRadar.CountOtherPlayersInMap() == 0;
+            if (tracked || soloAoe)
             {
+                recentAttackedMobs.Remove(mobId);
                 lastHitConfirmAtMs = now;
                 Stats.RecordMobKill();
             }
@@ -181,6 +190,8 @@ namespace Mod.UpSmPro
             bossSpotWaitUntilMs = 0;
             pendingZoneSwitch = false;
             lastAttackMobIds.Clear();
+            recentAttackedMobs.Clear();
+            moveMobStuckTicks = 0;
             rivalAttackUntilMs = 0;
             lastZoneListMapId = -1;
             lastZoneListAtMs = 0;
@@ -463,10 +474,11 @@ namespace Mod.UpSmPro
                         if (nowMs - lastBossReportAtMs >= 8_000L)
                         {
                             lastBossReportAtMs = nowMs;
-                            if (bossSpotWaitUntilMs == 0) bossSpotWaitUntilMs = nowMs + 2500L;
+                            if (Config.DodgeBossPk && bossSpotWaitUntilMs == 0)
+                                bossSpotWaitUntilMs = nowMs + 350L;
                             OnEmitEvent?.Invoke("boss_spotted", $"{TileMap.mapID}|{TileMap.zoneID}|{hostile}");
                         }
-                        if (nowMs < bossSpotWaitUntilMs) { SetStatus("BossRallyWait", $"⚔️ Gọi hội đồng diệt {hostile}..."); return; }
+                        if (Config.DodgeBossPk && nowMs < bossSpotWaitUntilMs) { SetStatus("BossRallyWait", $"⚔️ Gọi hội đồng diệt {hostile}..."); return; }
                     }
                     if (Config.DodgeBossPk)
                     {
@@ -639,17 +651,19 @@ namespace Mod.UpSmPro
             }
             if (target == null) return;
 
-            // Dùng tọa độ gốc server (xFirst, yFirst) thay vì target.x đã trôi ngẫu nhiên theo RNG client
+            // Dùng tọa độ gốc server (xFirst, yFirst) thay vì target.x trôi ngẫu nhiên theo RNG client (Mob.cs:1244-1387)
             int anchorX = target.xFirst > 0 ? target.xFirst : target.x;
             int anchorY = target.yFirst > 0 ? target.yFirst : target.y;
+            int liveX = target.x > 0 ? target.x : anchorX;
+            int liveY = target.y > 0 ? target.y : anchorY;
 
             bool sameMob = lastTargetMobId == target.mobId;
+            if (!sameMob)
+                moveMobStuckTicks = 0;
             if (!sameMob || (lastAttackAtMs > 0 && lastHitConfirmAtMs >= lastAttackAtMs))
                 sameMobMissCount = 0;
             int adx = System.Math.Abs(me.cx - anchorX);
             int ady = System.Math.Abs(me.cy - anchorY);
-            int liveX = target.x > 0 ? target.x : anchorX;
-            int liveY = target.y > 0 ? target.y : anchorY;
             bool forceSnapCenter = tdltBlink && sameMob && sameMobMissCount >= 1
                 && (System.Math.Abs(me.cx - liveX) > 24 || System.Math.Abs(me.cy - liveY) > 24);
             if (sameMob && sameMobMissCount >= 4)
@@ -669,18 +683,23 @@ namespace Mod.UpSmPro
                         ? targetX
                         : UpSmProCombatHelper.ComputeClusterStandX(me.cx, anchorX, anchorY, mobs, rx);
                     int dstY = targetY;
+                    // Chống kẹt bậc đá/dốc (vd Map 77/81): nếu snapFloor trước đó vẫn cách Y quá tầm -> bỏ snapFloor đứng thẳng ngang quái!
+                    bool useSnapFloor = !isFly && moveMobStuckTicks < 2;
 
                     bool moved = tdltBlink
-                        ? GameOps.InstantBlinkTo(standX, dstY, snapFloor: !isFly)
-                        : GameOps.TeleportTo(standX, dstY, snapFloor: !isFly, maxHopPx: 108);
+                        ? GameOps.InstantBlinkTo(standX, dstY, snapFloor: useSnapFloor)
+                        : GameOps.TeleportTo(standX, dstY, snapFloor: useSnapFloor, maxHopPx: 108);
 
-                    // Nếu chưa di chuyển được (ActionGate chặn) hoặc vẫn ngoài tầm thật -> đợi tick kế, cấm xả đòn hụt!
-                    if (!moved || System.Math.Abs(me.cx - anchorX) > rx || System.Math.Abs(me.cy - anchorY) > ry)
+                    int checkX = forceSnapCenter ? liveX : anchorX;
+                    int checkY = forceSnapCenter ? liveY : anchorY;
+                    if (!moved || System.Math.Abs(me.cx - checkX) > rx || System.Math.Abs(me.cy - checkY) > ry)
                     {
+                        moveMobStuckTicks++;
                         AutoTuner.ClearPendingPreserveConfirmed(lastHitConfirmAtMs);
                         SetStatus("MoveMob", tdltBlink ? "Blink tàn sát" : "Lướt tới cụm quái");
                         return;
                     }
+                    moveMobStuckTicks = 0;
                 }
             }
 
@@ -717,6 +736,11 @@ namespace Mod.UpSmPro
             }
             if (UpSmProCombatHelper.FireFastAttack(me, skill, target, attackPool, tdltStandStill, Config.FastAttackNoAnim, gameNowMs, lastAttackMobIds))
             {
+                moveMobStuckTicks = 0;
+                foreach (int mid in lastAttackMobIds)
+                    recentAttackedMobs[mid] = nowMs;
+                if (recentAttackedMobs.Count > 32)
+                    PruneRecentAttackedMobs(nowMs);
                 lastTargetMobId = target.mobId;
                 lastAttackAtMs = nowMs;
                 lastAttackMonoMs = monoNow;

@@ -10,6 +10,7 @@ pub mod loot;
 pub mod nrb_inventory;
 pub mod profile;
 pub mod shop_bag;
+pub mod shop_bag_helpers;
 pub mod stats;
 pub mod trade;
 pub mod tuner;

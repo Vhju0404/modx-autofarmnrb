@@ -424,6 +424,12 @@ pub fn fire_fast_attack(
     out_pkts.push(tx::attack_mobs(&ids, st.cdir));
     st.skill_last_use_ms.insert(sk.skill_id, now_ms);
     st.last_attack_sent_ms = now_ms;
+    for &mid in &ids {
+        st.recent_attacked_mobs.insert(mid, now_ms);
+    }
+    if st.recent_attacked_mobs.len() > 32 {
+        st.recent_attacked_mobs.retain(|_, &mut t| now_ms - t <= 2200);
+    }
     st.last_attack_mob_ids = ids;
     st.total_hits += 1;
 }
@@ -495,6 +501,16 @@ pub fn should_pick_ground_item(template_id: i16, itype: i8, p: &TrainProfile) ->
     let is_nrb = crate::bot::nrb_inventory::is_nrb_protected_id(template_id, &p.nrb_pouch_item_ids);
     let is_rare = template_id == ITEM_GOLD_BAR || is_nrb;
     let is_equip = (0..=4).contains(&itype);
+    // Chống vòng lặp vứt xong lại nhặt lên: nếu ID nằm trong danh sách tự vứt (không phải đồ bảo vệ/hiếm) -> bỏ qua!
+    if !is_rare
+        && !is_gem
+        && !is_gold
+        && p.auto_drop_items
+        && p.drop_item_ids.contains(&template_id)
+        && !crate::bot::shop_bag::is_protected_drop_item(template_id, itype)
+    {
+        return (false, false, false, true);
+    }
     let want = is_rare
         || (is_gem && (p.auto_pick_gems || p.pick_all))
         || (is_gold && (p.auto_pick_gold || p.pick_all))

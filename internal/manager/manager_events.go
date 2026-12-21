@@ -10,17 +10,63 @@ import (
 	"auto-farm-nrb/internal/socket"
 )
 
+// rejectUnauthorizedClientLocked kiểm tra client gửi hello/telemetry có khớp phiên hợp lệ đang bật hay không.
+// Nếu acc đã bị người dùng dừng hoặc sai chế độ (vd tab .NET mồ côi khi đang chạy ẩn Rust), trả về false + PID cần diệt.
+func (m *Manager) checkClientAuthorizedLocked(accountID string, pid int, swarmPID int) (ok bool, killPID int, stopSwarm bool) {
+	if m.stoppedByUser[accountID] || (m.sessionGen[accountID] > 0 && !m.desiredRun[accountID]) {
+		if pid > 0 && (swarmPID == 0 || pid != swarmPID) {
+			return false, pid, true
+		}
+		return false, 0, true
+	}
+	if m.desiredRun[accountID] && pid > 0 && swarmPID > 0 {
+		if m.desiredHeadless[accountID] && pid != swarmPID {
+			return false, pid, false
+		}
+		if !m.desiredHeadless[accountID] && pid == swarmPID {
+			return false, 0, true
+		}
+	}
+	return true, 0, false
+}
+
+func (m *Manager) terminateRogueClient(accountID string, killPID int, stopSwarm bool) {
+	if m.hub != nil {
+		if m.hub.IsConnected(accountID) {
+			_ = m.hub.SendTo(accountID, socket.ServerCmd{Cmd: "exit"})
+		}
+		m.hub.DisconnectClient(accountID)
+	}
+	if stopSwarm && m.swarm != nil {
+		m.swarm.StopSession(accountID)
+	}
+	if killPID > 0 && desktop.IsProcessAlive(killPID) {
+		_ = desktop.KillProcess(killPID)
+	}
+}
+
 func (m *Manager) handleHello(accountID, username string, pid int, sig string) {
 	acc, ok := m.store.GetAccountByID(accountID)
 	if !ok {
 		return
 	}
+	swarmPID := 0
+	if m.swarm != nil {
+		swarmPID = m.swarm.PID()
+	}
 	m.mu.Lock()
+	auth, killPID, stopSwarm := m.checkClientAuthorizedLocked(accountID, pid, swarmPID)
+	if !auth {
+		m.mu.Unlock()
+		m.terminateRogueClient(accountID, killPID, stopSwarm)
+		return
+	}
 	rt := m.getOrCreateRuntimeLocked(accountID)
 	rt.Connected = true
 	rt.Status = "running"
 	if pid > 0 && rt.RunningMode != "headless" {
 		rt.PID = pid
+		m.visiblePID[accountID] = pid
 	}
 	rt.LastHeartbeat = model.NowUnixMs()
 	hwnd := rt.HWND
@@ -60,8 +106,21 @@ func (m *Manager) handleHello(accountID, username string, pid int, sig string) {
 func (m *Manager) handleTelemetry(accountID string, t socket.TelemetryPayload) {
 	acc, hasAcc := m.store.GetAccountByID(accountID)
 	cfg := m.store.GetSettings()
+	swarmPID, clientPID := 0, 0
+	if m.swarm != nil {
+		swarmPID = m.swarm.PID()
+	}
+	if m.hub != nil {
+		clientPID = m.hub.ClientPID(accountID)
+	}
 
 	m.mu.Lock()
+	auth, killPID, stopSwarm := m.checkClientAuthorizedLocked(accountID, clientPID, swarmPID)
+	if !auth {
+		m.mu.Unlock()
+		m.terminateRogueClient(accountID, killPID, stopSwarm)
+		return
+	}
 	rt := m.getOrCreateRuntimeLocked(accountID)
 	prevMap, prevZone := rt.MapID, rt.ZoneID
 	rt.Connected = true

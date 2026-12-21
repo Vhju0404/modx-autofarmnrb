@@ -51,7 +51,7 @@ async fn main() {
     }
 
     if mode != "daemon" {
-        println!("nro-swarm v1.0.0 (MOD X · H TEAM — Auto Farm Bo NR Bang & Gom Tui IOCP)");
+        println!("nro-swarm v1.0.1 (MOD X · H TEAM — Auto Farm Bo NR Bang & Gom Tui IOCP)");
         println!("  --daemon --assets <res_dir>");
         return;
     }

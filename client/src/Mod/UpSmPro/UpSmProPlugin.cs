@@ -213,6 +213,8 @@ namespace Mod.UpSmPro
                                 bool oldBuyCharm = engine.Config.AutoBuyCharm;
                                 string oldCharmDur = engine.Config.CharmDuration ?? "";
                                 int oldCharmCnt = engine.Config.CharmItemIds?.Count ?? 0;
+                                bool oldAutoDrop = engine.Config.AutoDropItems;
+                                string oldDropSig = engine.Config.DropItemIds != null ? string.Join(",", engine.Config.DropItemIds) : "";
                                 engine.Config.ApplyWrapper(data);
                                 if (engine.Config.KilisAmuletMinutes != oldKilis)
                                     engine.KilisZone.ClearFailBackoff();
@@ -220,6 +222,9 @@ namespace Mod.UpSmPro
                                     engine.ShopBag.ClearTdltFailBackoff();
                                 if (engine.Config.AutoBuyCharm != oldBuyCharm || (engine.Config.CharmDuration ?? "") != oldCharmDur || (engine.Config.CharmItemIds?.Count ?? 0) != oldCharmCnt)
                                     engine.ShopBag.ClearCharmBackoff();
+                                string newDropSig = engine.Config.DropItemIds != null ? string.Join(",", engine.Config.DropItemIds) : "";
+                                if (engine.Config.AutoDropItems != oldAutoDrop || newDropSig != oldDropSig)
+                                    engine.ShopBag.ClearUndroppableBlacklist();
                                 int newMap = engine.Goback.ResolveTargetMap(engine.Config);
                                 int newZone = engine.Goback.ResolveTargetZone(engine.Config);
                                 if (newMap != oldMap || newZone != oldZone)

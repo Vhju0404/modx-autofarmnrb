@@ -256,6 +256,7 @@ func (a *App) handleStopAccounts(w http.ResponseWriter, r *http.Request) {
 	for _, id := range req.IDs {
 		a.Manager.StopAccount(id)
 	}
+	a.NotifyStateChanged()
 	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "stopped": len(req.IDs)})
 }
 

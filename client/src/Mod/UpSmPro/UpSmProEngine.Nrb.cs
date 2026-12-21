@@ -20,6 +20,15 @@ namespace Mod.UpSmPro
             Trade = new NrbTradeEngine(bridge);
         }
 
+        private void PruneRecentAttackedMobs(long nowMs)
+        {
+            var expired = new System.Collections.Generic.List<int>();
+            foreach (var kv in recentAttackedMobs)
+                if (nowMs - kv.Value > MobKillCreditWindowMs) expired.Add(kv.Key);
+            for (int i = 0; i < expired.Count; i++)
+                recentAttackedMobs.Remove(expired[i]);
+        }
+
         private void ResetNrbSession()
         {
             NrbGoalReached = false;

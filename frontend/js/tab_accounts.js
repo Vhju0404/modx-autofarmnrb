@@ -1,6 +1,7 @@
 // Tab 1: Quản lý danh sách Tài khoản — Farm Bộ Ngọc Rồng Băng (2 túi/ngày) & Auto Gom Túi
 window.TAB_ACCOUNTS = {
-  render() {
+  _lastHtml: "",
+  render(force = false) {
     const el = document.getElementById("tab-accounts");
     if (!el) return;
     const { accounts = [], summary = {}, settings = {} } = APP_STATE.snapshot;
@@ -142,8 +143,8 @@ window.TAB_ACCOUNTS = {
                 ? `<button class="btn-xs ok" title="Chạy hiện (.NET)" onclick="TAB_ACCOUNTS.startOne('${a.id}',false)">👁</button>
                    <button class="btn-xs ok" title="Chạy ẩn (Rust IOCP)" onclick="TAB_ACCOUNTS.startOne('${a.id}',true)">👻</button>`
                 : `<button class="btn-xs" title="${rt.running_mode === "headless" ? "Chuyển sang Hiện (Soi)" : "Chuyển sang Ẩn (Rust)"}" onclick="TAB_ACCOUNTS.switchMode('${a.id}',${rt.running_mode !== "headless"})">${rt.running_mode === "headless" ? "👁" : "👻"}</button>
-                   <button class="btn-xs" title="${rt.paused ? "Tiếp tục" : "Tạm dừng"}" onclick="API.hotAction('${a.id}','${rt.paused ? "resume" : "pause"}')">${rt.paused ? "▶" : "⏸"}</button>
-                   <button class="btn-xs danger" title="Dừng" onclick="API.stopAccounts({ids:['${a.id}']})">⏹</button>`}
+                   <button class="btn-xs" title="${rt.paused ? "Tiếp tục" : "Tạm dừng"}" onclick="TAB_ACCOUNTS.togglePause('${a.id}',${!rt.paused})">${rt.paused ? "▶" : "⏸"}</button>
+                   <button class="btn-xs danger" title="Dừng" onclick="TAB_ACCOUNTS.stopOne('${a.id}')">⏹</button>`}
               ${!isReceiver
                 ? `<button class="btn-xs" title="Gom Túi NRB của acc này về Acc Nhận ngay" onclick="TAB_ACCOUNTS.gomOne('${a.id}')">📦</button>
                    <button class="btn-xs" title="Reset đếm 2/2 NRB hôm nay cho acc này" onclick="TAB_ACCOUNTS.resetDailyOne('${a.id}')">↺</button>`
@@ -155,7 +156,7 @@ window.TAB_ACCOUNTS = {
         </tr>`;
     }).join("");
 
-    el.innerHTML = `
+    const nextHtml = `
       ${kpiHtml}
       ${toolbar}
       <div class="table-wrap">
@@ -176,6 +177,9 @@ window.TAB_ACCOUNTS = {
           </tbody>
         </table>
       </div>`;
+    if (!force && nextHtml === this._lastHtml) return;
+    this._lastHtml = nextHtml;
+    el.innerHTML = nextHtml;
   },
 
   toggleSelect(id, on) {
@@ -204,7 +208,15 @@ window.TAB_ACCOUNTS = {
     } catch (e) { FMT.toast(e.message, "error"); }
   },
   async startOne(id, headless) {
-    try { await API.startAccounts({ ids: [id], headless }); }
+    try { await API.startAccounts({ ids: [id], headless }); FMT.toast(headless ? "Đang bật phiên ẩn Rust..." : "Đang mở tab hiện .NET...", "info"); }
+    catch (e) { FMT.toast(e.message, "error"); }
+  },
+  async stopOne(id) {
+    try { await API.stopAccounts({ ids: [id] }); FMT.toast("Đã dừng tài khoản!", "info"); }
+    catch (e) { FMT.toast(e.message, "error"); }
+  },
+  async togglePause(id, pause) {
+    try { await API.hotAction(id, pause ? "pause" : "resume"); FMT.toast(pause ? "Đã tạm dừng auto" : "Đã tiếp tục auto", "info"); }
     catch (e) { FMT.toast(e.message, "error"); }
   },
   async switchMode(id, toHeadless) {

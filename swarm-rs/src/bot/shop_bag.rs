@@ -1,16 +1,22 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::bot::combat::{is_skh_slot, item_star_count};
 use crate::bot::goback::GobackState;
-use crate::bot::profile::{
-    TrainProfile, ITEM_GOLD_BAR, ITEM_NHO_TIM, ITEM_NHO_XANH, ITEM_PORATA_1, ITEM_PORATA_2,
-    ITEM_PORATA_3, ITEM_TDLT, ITEM_TDLT_2, ITEM_TDLT_3,
+use crate::bot::profile::{TrainProfile, ITEM_GOLD_BAR, ITEM_TDLT};
+use crate::bot::shop_bag_helpers::{
+    find_next_droppable_slot, find_usable_tdlt_slot, has_alternate_spec_buy, is_drop_rejected_msg,
+    total_tdlt_minutes, DROP_CONFIRM_TIMEOUT_MS, DROP_POST_CONFIRM_VERIFY_MS,
+    UNDROPPABLE_BLACKLIST_MS,
+};
+pub use crate::bot::shop_bag_helpers::{
+    count_bag_item, find_any_tdlt_slot, find_bag_slot, find_charm_menu_idx, find_menu_idx,
+    find_storable_slot, find_trash_slot, is_porata_id, is_protected_drop_item,
+    is_slot_allowed_to_drop, is_tdlt_item_id, pick_grape_slot, pick_porata_slot,
+    resolve_shop_buy_type, total_gems,
 };
 use crate::proto::codec::Packet;
 use crate::proto::tx;
 use crate::state::SessionState;
-use crate::text::fold_vi;
 use crate::world::shared::SharedWorld;
 use crate::world::xmap::Navigator;
 
@@ -40,13 +46,19 @@ pub struct ShopBagRunner {
     charm_attempt_start_ms: i64,
     charm_blocked_until_ms: i64,
     last_tdlt_use_ms: i64,
+    tdlt_use_fail_slot: Option<i8>,
+    tdlt_use_fail_count: u8,
+    tdlt_mins_before_buy: Option<i32>,
+    tdlt_slots_before_buy: Option<usize>,
+    tdlt_tried_alt_buy_type: bool,
     tdlt_buy_sent_ms: i64,
     tdlt_attempt_start_ms: i64,
     tdlt_retry_after_ms: i64,
     tdlt_fail_luong: Option<(i32, i32)>,
     last_fusion_use_ms: i64,
     last_drop_ms: i64,
-    pending_drop_slot: Option<(i8, i64)>,
+    pending_drop: Option<(i8, i16, i32, i64, bool)>, // (slot, tpl_id, qty, sent_ms, confirmed)
+    undroppable_until_ms: HashMap<(i8, i16), i64>,
     last_auto_use_global_ms: i64,
     last_use_item_ms: HashMap<i16, i64>,
     known_buff_icon: HashMap<i16, bool>,
@@ -153,26 +165,37 @@ impl ShopBagRunner {
                 out_pkts.push(tx::use_item(0, 1, slot, -1));
             }
         }
-        // 6. Auto Vứt Item theo ID ngay tại bãi (cmd=-43 bước 1 xin vứt -> bước 2 xác nhận có khóa slot + thời gian + kiểm lại item)
-        if let Some((_, sent_ms)) = self.pending_drop_slot {
-            if now_ms - sent_ms > 4000 {
-                self.pending_drop_slot = None;
+        // 6. Auto Vứt Item theo ID ngay tại bãi (blacklist slot không vứt được để không bao giờ nghẽn slot sau)
+        if let Some((slot, tpl_id, qty, sent_ms, confirmed)) = self.pending_drop {
+            let cur = st.bag.iter().flatten().find(|it| it.index_ui == slot);
+            let gone_or_shrunk = match cur {
+                None => true,
+                Some(it) => it.template_id != tpl_id || it.quantity < qty,
+            };
+            if gone_or_shrunk {
+                self.pending_drop = None;
+            } else {
+                let limit = if confirmed { DROP_POST_CONFIRM_VERIFY_MS } else { DROP_CONFIRM_TIMEOUT_MS };
+                if now_ms - sent_ms >= limit {
+                    self.undroppable_until_ms.insert((slot, tpl_id), now_ms + UNDROPPABLE_BLACKLIST_MS);
+                    self.pending_drop = None;
+                }
             }
         }
         if let Some((act, wh, idx)) = st.pending_drop_confirm.take() {
-            if p.auto_drop_items && wh == 1 && (act == 0 || act == 1) {
-                if let Some((exp_slot, sent_ms)) = self.pending_drop_slot {
+            if p.auto_drop_items && wh == 1 {
+                if let Some((exp_slot, tpl_id, qty, sent_ms, _)) = self.pending_drop {
                     if exp_slot == idx && now_ms - sent_ms <= 4000 && is_slot_allowed_to_drop(st, idx, p, world) {
-                        self.pending_drop_slot = None;
+                        self.pending_drop = Some((exp_slot, tpl_id, qty, now_ms, true));
                         self.last_drop_ms = now_ms;
                         let confirm_type = if act != 0 { 2 } else { 3 };
                         out_pkts.push(tx::use_item(confirm_type, wh, idx, -1));
                     }
                 }
             }
-        } else if p.auto_drop_items && !p.drop_item_ids.is_empty() && self.pending_drop_slot.is_none() && now_ms - self.last_drop_ms >= 750 {
-            if let Some(slot) = find_droppable_slot(st, p, world) {
-                self.pending_drop_slot = Some((slot, now_ms));
+        } else if p.auto_drop_items && !p.drop_item_ids.is_empty() && self.pending_drop.is_none() && now_ms - self.last_drop_ms >= 550 {
+            if let Some((slot, tpl_id, qty)) = find_next_droppable_slot(st, p, world, &mut self.undroppable_until_ms, now_ms) {
+                self.pending_drop = Some((slot, tpl_id, qty, now_ms, false));
                 self.last_drop_ms = now_ms;
                 out_pkts.push(tx::use_item(1, 1, slot, -1));
             }
@@ -218,9 +241,25 @@ impl ShopBagRunner {
         }
     }
 
+    fn reset_tdlt_buy_state(&mut self) {
+        self.tdlt_buy_sent_ms = 0;
+        self.tdlt_attempt_start_ms = 0;
+        self.tdlt_mins_before_buy = None;
+        self.tdlt_slots_before_buy = None;
+        self.tdlt_tried_alt_buy_type = false;
+    }
+
     pub fn clear_tdlt_fail_backoff(&mut self) {
         self.tdlt_retry_after_ms = 0;
         self.tdlt_fail_luong = None;
+        self.tdlt_use_fail_slot = None;
+        self.tdlt_use_fail_count = 0;
+        self.tdlt_tried_alt_buy_type = false;
+    }
+
+    pub fn clear_undroppable_blacklist(&mut self) {
+        self.undroppable_until_ms.clear();
+        self.pending_drop = None;
     }
 
     pub fn clear_charm_backoff(&mut self) {
@@ -229,13 +268,23 @@ impl ShopBagRunner {
     }
 
     pub fn on_server_text(&mut self, text: &str, st: &SessionState, now_ms: i64) {
+        if let Some((slot, tpl_id, _, _, _)) = self.pending_drop {
+            if is_drop_rejected_msg(text) {
+                self.undroppable_until_ms.insert((slot, tpl_id), now_ms + UNDROPPABLE_BLACKLIST_MS);
+                self.pending_drop = None;
+            }
+        }
         if !crate::bot::kilis_zone::is_shop_blocked_msg(text) {
             return;
         }
-        if self.tdlt_attempt_start_ms > 0 {
+        if self.tdlt_attempt_start_ms > 0 && self.tdlt_buy_sent_ms > 0 {
+            if !self.tdlt_tried_alt_buy_type && st.luong_khoa > 0 && has_alternate_spec_buy(st, ITEM_TDLT) {
+                self.tdlt_tried_alt_buy_type = true;
+                self.tdlt_buy_sent_ms = 0;
+                return;
+            }
             self.latch_tdlt_fail(st, now_ms, GEM_FAIL_BACKOFF_MS);
-            self.tdlt_buy_sent_ms = 0;
-            self.tdlt_attempt_start_ms = 0;
+            self.reset_tdlt_buy_state();
         }
         if self.charm_attempt_start_ms > 0 {
             self.charm_blocked_until_ms = now_ms + GEM_FAIL_BACKOFF_MS;
@@ -259,6 +308,10 @@ impl ShopBagRunner {
         now_ms: i64,
         out_pkts: &mut Vec<Packet>,
     ) -> BagShopTask {
+        if tdlt_active {
+            self.tdlt_use_fail_slot = None;
+            self.tdlt_use_fail_count = 0;
+        }
         if p.train_mode == "tdlt" && !tdlt_active {
             if let Some((fl, flk)) = self.tdlt_fail_luong {
                 if st.luong > fl || st.luong_khoa > flk {
@@ -269,14 +322,21 @@ impl ShopBagRunner {
             if self.last_tdlt_use_ms > 0 && now_ms - self.last_tdlt_use_ms < 2500 {
                 return BagShopTask::None;
             }
-            if let Some(slot) = find_any_tdlt_slot(st, p.tdlt_item_id) {
+            if let Some(slot) = find_usable_tdlt_slot(st, p.tdlt_item_id, self.tdlt_use_fail_slot, self.tdlt_use_fail_count) {
                 if p.use_tdlt_if_have {
                     self.last_tdlt_use_ms = now_ms;
+                    if self.tdlt_use_fail_slot == Some(slot) {
+                        self.tdlt_use_fail_count = self.tdlt_use_fail_count.saturating_add(1);
+                    } else {
+                        self.tdlt_use_fail_slot = Some(slot);
+                        self.tdlt_use_fail_count = 1;
+                    }
                     out_pkts.push(tx::use_item(0, 1, slot, -1));
                 }
                 return BagShopTask::None;
             }
-            if p.auto_buy_tdlt && now_ms >= self.tdlt_retry_after_ms && total_gems(st) >= 1 && st.free_bag_slots() > 0 {
+            let has_space_or_existing = st.free_bag_slots() > 0 || find_any_tdlt_slot(st, p.tdlt_item_id).is_some();
+            if p.auto_buy_tdlt && now_ms >= self.tdlt_retry_after_ms && total_gems(st) >= 1 && has_space_or_existing {
                 return BagShopTask::BuyTdlt;
             }
         }
@@ -340,32 +400,40 @@ impl ShopBagRunner {
         if use_after {
             if self.tdlt_retry_after_ms > now_ms {
                 st.shop_open = false;
-                self.tdlt_buy_sent_ms = 0;
-                self.tdlt_attempt_start_ms = 0;
+                self.reset_tdlt_buy_state();
                 return (true, lbl);
             }
-            if let Some(slot) = find_any_tdlt_slot(st, item_id) {
+            let cur_mins = total_tdlt_minutes(st);
+            let cur_slots = st.bag.iter().flatten().filter(|it| it.quantity > 0 && is_tdlt_item_id(it.template_id)).count();
+            let usable = find_usable_tdlt_slot(st, item_id, self.tdlt_use_fail_slot, self.tdlt_use_fail_count);
+            let bought_new_time = self.tdlt_buy_sent_ms > 0
+                && (self.tdlt_mins_before_buy.map(|b| cur_mins > b).unwrap_or(false)
+                    || (usable.is_some() && self.tdlt_slots_before_buy.map(|b| cur_slots > b).unwrap_or(false)));
+            let already_usable = self.tdlt_buy_sent_ms == 0 && usable.is_some();
+            if bought_new_time || already_usable {
+                self.tdlt_use_fail_slot = None;
+                self.tdlt_use_fail_count = 0;
                 self.last_tdlt_use_ms = now_ms;
                 self.tdlt_fail_luong = None;
                 self.tdlt_retry_after_ms = 0;
-                self.tdlt_buy_sent_ms = 0;
-                self.tdlt_attempt_start_ms = 0;
+                self.reset_tdlt_buy_state();
                 st.shop_open = false;
-                out_pkts.push(tx::use_item(0, 1, slot, -1));
+                if let Some(slot) = usable.or_else(|| find_any_tdlt_slot(st, item_id)) {
+                    out_pkts.push(tx::use_item(0, 1, slot, -1));
+                }
                 return (true, lbl);
             }
-            if total_gems(st) < 1 || st.free_bag_slots() == 0 {
+            let has_space = st.free_bag_slots() > 0 || find_any_tdlt_slot(st, item_id).is_some();
+            if total_gems(st) < 1 || !has_space {
                 self.latch_tdlt_fail(st, now_ms, GEM_FAIL_BACKOFF_MS);
-                self.tdlt_buy_sent_ms = 0;
-                self.tdlt_attempt_start_ms = 0;
+                self.reset_tdlt_buy_state();
                 st.shop_open = false;
                 return (true, lbl);
             }
         }
         if st.map_id != SANTA_MAP_ID {
             st.shop_open = false;
-            self.tdlt_buy_sent_ms = 0;
-            self.tdlt_attempt_start_ms = 0;
+            self.reset_tdlt_buy_state();
             nav.goto(SANTA_MAP_ID, st.map_id);
             return (false, format!("Đi Santa ({})", lbl));
         }
@@ -374,8 +442,7 @@ impl ShopBagRunner {
                 self.tdlt_attempt_start_ms = now_ms;
             } else if now_ms - self.tdlt_attempt_start_ms >= 25_000 {
                 self.latch_tdlt_fail(st, now_ms, 60_000);
-                self.tdlt_buy_sent_ms = 0;
-                self.tdlt_attempt_start_ms = 0;
+                self.reset_tdlt_buy_state();
                 st.shop_open = false;
                 return (true, lbl);
             }
@@ -390,15 +457,20 @@ impl ShopBagRunner {
                         return (false, lbl);
                     }
                     self.latch_tdlt_fail(st, now_ms, GEM_FAIL_BACKOFF_MS);
-                    self.tdlt_buy_sent_ms = 0;
-                    self.tdlt_attempt_start_ms = 0;
+                    self.reset_tdlt_buy_state();
                     st.shop_open = false;
                     return (true, lbl);
                 }
+                self.tdlt_mins_before_buy = Some(total_tdlt_minutes(st));
+                self.tdlt_slots_before_buy = Some(st.bag.iter().flatten().filter(|it| it.quantity > 0 && is_tdlt_item_id(it.template_id)).count());
                 self.tdlt_buy_sent_ms = now_ms;
             }
             self.last_shop_act_ms = now_ms;
-            let btype = resolve_shop_buy_type(st, item_id, if use_after { 1 } else { 0 });
+            let btype = if use_after && self.tdlt_tried_alt_buy_type {
+                3
+            } else {
+                resolve_shop_buy_type(st, item_id, if use_after { 1 } else { 0 })
+            };
             out_pkts.push(tx::buy_item(btype, item_id, 0));
             return (false, lbl);
         }
@@ -570,190 +642,6 @@ impl ShopBagRunner {
         }
         (false, lbl)
     }
-}
-
-pub fn resolve_shop_buy_type(st: &SessionState, item_id: i16, fallback: i8) -> i8 {
-    if let Some(it) = st.shop_items.iter().find(|x| x.template_id == item_id) {
-        if it.is_buy_spec || it.buy_spec > 0 {
-            return 3;
-        }
-        if fallback == 0 {
-            if it.buy_coin > 0 { return 0; }
-            if it.buy_gold > 0 { return 1; }
-        } else {
-            if it.buy_gold > 0 { return 1; }
-            if it.buy_coin > 0 { return 0; }
-        }
-    }
-    fallback
-}
-
-pub fn total_gems(st: &SessionState) -> i32 {
-    st.luong.max(0).saturating_add(st.luong_khoa.max(0))
-}
-
-pub fn is_tdlt_item_id(tpl_id: i16) -> bool {
-    matches!(tpl_id, ITEM_TDLT | ITEM_TDLT_2 | ITEM_TDLT_3)
-}
-
-pub fn find_any_tdlt_slot(st: &SessionState, preferred: i16) -> Option<i8> {
-    if preferred > 0 {
-        if let Some(s) = find_bag_slot(st, preferred) {
-            return Some(s);
-        }
-    }
-    find_bag_slot(st, ITEM_TDLT)
-        .or_else(|| find_bag_slot(st, ITEM_TDLT_2))
-        .or_else(|| find_bag_slot(st, ITEM_TDLT_3))
-}
-
-pub fn find_bag_slot(st: &SessionState, template_id: i16) -> Option<i8> {
-    st.bag
-        .iter()
-        .flatten()
-        .find(|it| it.template_id == template_id && it.quantity > 0)
-        .map(|it| it.index_ui)
-}
-
-pub fn count_bag_item(st: &SessionState, template_id: i16) -> i32 {
-    st.bag
-        .iter()
-        .flatten()
-        .filter(|it| it.template_id == template_id)
-        .map(|it| it.quantity.max(1))
-        .sum()
-}
-
-fn pick_grape_slot(st: &SessionState, pref: &str) -> Option<i8> {
-    match pref {
-        "purple" => find_bag_slot(st, ITEM_NHO_TIM).or_else(|| find_bag_slot(st, ITEM_NHO_XANH)),
-        "green" => find_bag_slot(st, ITEM_NHO_XANH).or_else(|| find_bag_slot(st, ITEM_NHO_TIM)),
-        _ => find_bag_slot(st, ITEM_NHO_XANH).or_else(|| find_bag_slot(st, ITEM_NHO_TIM)),
-    }
-}
-
-fn find_storable_slot(st: &SessionState, p: &TrainProfile) -> Option<i8> {
-    for it in st.bag.iter().flatten() {
-        let skh = p.keep_all_skh && is_skh_slot(it);
-        let star = p.min_keep_stars > 0 && item_star_count(it) >= p.min_keep_stars;
-        if skh || star {
-            return Some(it.index_ui);
-        }
-    }
-    None
-}
-
-pub fn is_porata_id(tpl_id: i16) -> bool {
-    matches!(tpl_id, ITEM_PORATA_1 | ITEM_PORATA_2 | ITEM_PORATA_3)
-}
-
-pub fn pick_porata_slot(st: &SessionState) -> Option<i8> {
-    find_bag_slot(st, ITEM_PORATA_3)
-        .or_else(|| find_bag_slot(st, ITEM_PORATA_2))
-        .or_else(|| find_bag_slot(st, ITEM_PORATA_1))
-}
-
-pub fn is_protected_drop_item(tpl_id: i16, item_type: i8) -> bool {
-    item_type == 6
-        || matches!(
-            tpl_id,
-            ITEM_PORATA_1
-                | ITEM_PORATA_2
-                | ITEM_PORATA_3
-                | ITEM_GOLD_BAR
-                | ITEM_TDLT
-                | ITEM_TDLT_2
-                | ITEM_TDLT_3
-                | ITEM_NHO_TIM
-                | ITEM_NHO_XANH
-                | 193
-                | 194
-        )
-}
-
-pub fn is_slot_allowed_to_drop(st: &SessionState, slot_idx: i8, p: &TrainProfile, world: &Arc<SharedWorld>) -> bool {
-    let Some(it) = st.bag.iter().flatten().find(|it| it.index_ui == slot_idx) else {
-        return false;
-    };
-    if it.quantity <= 0 || !p.drop_item_ids.contains(&it.template_id) {
-        return false;
-    }
-    let t = world.item_type(it.template_id);
-    if is_protected_drop_item(it.template_id, t)
-        || crate::bot::nrb_inventory::is_nrb_protected_id(it.template_id, &p.nrb_pouch_item_ids)
-        || is_skh_slot(it)
-    {
-        return false;
-    }
-    if (0..=4).contains(&t) && item_star_count(it) >= p.min_keep_stars {
-        return false;
-    }
-    true
-}
-
-pub fn find_droppable_slot(st: &SessionState, p: &TrainProfile, world: &Arc<SharedWorld>) -> Option<i8> {
-    for it in st.bag.iter().flatten() {
-        if is_slot_allowed_to_drop(st, it.index_ui, p, world) {
-            return Some(it.index_ui);
-        }
-    }
-    None
-}
-
-fn find_trash_slot(st: &SessionState, p: &TrainProfile, world: &Arc<SharedWorld>) -> Option<i8> {
-    for it in st.bag.iter().flatten() {
-        if crate::bot::nrb_inventory::is_nrb_protected_id(it.template_id, &p.nrb_pouch_item_ids) {
-            continue;
-        }
-        let t = world.item_type(it.template_id);
-        if !(0..=4).contains(&t) {
-            continue;
-        }
-        if is_skh_slot(it) || item_star_count(it) >= p.min_keep_stars {
-            continue;
-        }
-        return Some(it.index_ui);
-    }
-    None
-}
-
-pub fn find_charm_menu_idx(options: &[String], duration: &str) -> Option<usize> {
-    let dur_keys: &[&str] = match duration.trim().to_ascii_lowercase().as_str() {
-        "8h" => &["8gio", "8h"],
-        "1m" => &["1thang", "30ngay"],
-        _ => &["1gio", "1h"],
-    };
-    for (i, opt) in options.iter().enumerate() {
-        let c = fold_vi(opt);
-        if !c.contains("bua") {
-            continue;
-        }
-        if c.contains("thuong") || c.contains("ngaunhien") || c.contains("mienphi") || c.contains("free") || c.contains("random") {
-            continue;
-        }
-        if dur_keys.iter().any(|k| c.contains(k)) {
-            return Some(i);
-        }
-    }
-    for (i, opt) in options.iter().enumerate() {
-        let c = fold_vi(opt);
-        if c.contains("cuahangbua") || (c.contains("cuahang") && c.contains("bua")) {
-            return Some(i);
-        }
-    }
-    None
-}
-
-fn find_menu_idx(options: &[String], hints: &[&str]) -> Option<usize> {
-    for h in hints {
-        let needle = fold_vi(h);
-        for (i, opt) in options.iter().enumerate() {
-            if fold_vi(opt).contains(&needle) {
-                return Some(i);
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]

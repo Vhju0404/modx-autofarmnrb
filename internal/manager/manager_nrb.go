@@ -148,7 +148,8 @@ func (m *Manager) updateNrbProgressFromTelemetry(accountID string, acc model.Acc
 
 	rec := m.daily.ensureRecordLocked(accountID, acc.Server, now, cfg.DailyResetTime)
 	if acc.Role != model.RoleReceiver {
-		// Cộng dồn quái giết trong ngày bền qua relog/restart
+		// Cộng dồn quái giết trong ngày bền qua relog/restart:
+		// Chỉ cộng khi t.Stats.MobsKilled > 0; nếu client báo 0 (vừa reset phiên / vào map farm), cập nhật mốc về 0.
 		if t.Stats.MobsKilled > 0 {
 			if t.Stats.MobsKilled >= rec.LastSessionMobs {
 				deltaM := t.Stats.MobsKilled - rec.LastSessionMobs
@@ -156,13 +157,14 @@ func (m *Manager) updateNrbProgressFromTelemetry(accountID string, acc model.Acc
 					rec.NrbMobsKilled += deltaM
 					m.daily.dirty = true
 				}
-			} else {
-				// Phiên mới reset stats.MobsKilled về 0
+			} else if t.Stats.MobsKilled < rec.LastSessionMobs {
+				// Phiên mới reset stats.MobsKilled từ 0 sau khi relog/vào map farm
 				rec.NrbMobsKilled += t.Stats.MobsKilled
 				m.daily.dirty = true
 			}
 			rec.LastSessionMobs = t.Stats.MobsKilled
-		} else {
+		} else if t.Stats.MobsKilled == 0 && rec.LastSessionMobs > 0 && t.Stats.TotalHits == 0 {
+			// Chỉ reset mốc về 0 khi phiên thực sự khởi đầu sạch (TotalHits == 0), tránh gói trống nhất thời gây x2
 			rec.LastSessionMobs = 0
 		}
 

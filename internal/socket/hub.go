@@ -161,6 +161,7 @@ type Handlers struct {
 
 type clientConn struct {
 	accountID string
+	pid       int
 	conn      net.Conn
 	writeMu   sync.Mutex
 }
@@ -224,6 +225,38 @@ func (h *Hub) IsConnected(accountID string) bool {
 	_, ok := h.clients[accountID]
 	h.mu.RUnlock()
 	return ok
+}
+
+func (h *Hub) ClientPID(accountID string) int {
+	h.mu.RLock()
+	cc := h.clients[accountID]
+	h.mu.RUnlock()
+	if cc == nil {
+		return 0
+	}
+	return cc.pid
+}
+
+func (h *Hub) DisconnectClient(accountID string) {
+	h.mu.Lock()
+	cc, ok := h.clients[accountID]
+	if ok {
+		delete(h.clients, accountID)
+	}
+	h.mu.Unlock()
+	if ok && cc != nil {
+		_ = cc.conn.Close()
+	}
+}
+
+func (h *Hub) isCurrentConn(accountID string, cc *clientConn) bool {
+	if accountID == "" || cc == nil {
+		return false
+	}
+	h.mu.RLock()
+	cur := h.clients[accountID]
+	h.mu.RUnlock()
+	return cur == cc
 }
 
 func (h *Hub) SendTo(accountID string, cmd ServerCmd) error {
@@ -302,7 +335,7 @@ func (h *Hub) serveConn(conn net.Conn) {
 				return
 			}
 			accID = id
-			cc = &clientConn{accountID: id, conn: conn}
+			cc = &clientConn{accountID: id, pid: env.PID, conn: conn}
 			h.mu.Lock()
 			if prev, exists := h.clients[id]; exists && prev != cc {
 				_ = prev.conn.Close()
@@ -313,7 +346,7 @@ func (h *Hub) serveConn(conn net.Conn) {
 				h.handlers.OnHello(id, env.Username, env.PID, env.Sig)
 			}
 		case "telemetry":
-			if accID == "" {
+			if !h.isCurrentConn(accID, cc) {
 				continue
 			}
 			var t TelemetryPayload
@@ -321,7 +354,7 @@ func (h *Hub) serveConn(conn net.Conn) {
 				h.handlers.OnTelemetry(accID, t)
 			}
 		case "event":
-			if accID == "" {
+			if !h.isCurrentConn(accID, cc) {
 				continue
 			}
 			var e EventPayload
@@ -329,7 +362,7 @@ func (h *Hub) serveConn(conn net.Conn) {
 				h.handlers.OnEvent(accID, e)
 			}
 		case "captcha":
-			if accID == "" {
+			if !h.isCurrentConn(accID, cc) {
 				continue
 			}
 			var c CaptchaPayload
@@ -337,7 +370,7 @@ func (h *Hub) serveConn(conn net.Conn) {
 				h.handlers.OnCaptcha(accID, c)
 			}
 		case "inventory_synced":
-			if accID == "" {
+			if !h.isCurrentConn(accID, cc) {
 				continue
 			}
 			var inv InventorySyncedPayload
@@ -345,7 +378,7 @@ func (h *Hub) serveConn(conn net.Conn) {
 				h.handlers.OnInventorySynced(accID, inv)
 			}
 		case "trade_request":
-			if accID == "" {
+			if !h.isCurrentConn(accID, cc) {
 				continue
 			}
 			var req TradeRequestPayload
@@ -353,7 +386,7 @@ func (h *Hub) serveConn(conn net.Conn) {
 				h.handlers.OnTradeRequest(accID, req)
 			}
 		case "meet_zone_locked":
-			if accID == "" {
+			if !h.isCurrentConn(accID, cc) {
 				continue
 			}
 			var z MeetZoneLockedPayload
@@ -361,7 +394,7 @@ func (h *Hub) serveConn(conn net.Conn) {
 				h.handlers.OnMeetZoneLocked(accID, z)
 			}
 		case "meet_zone_failed":
-			if accID == "" {
+			if !h.isCurrentConn(accID, cc) {
 				continue
 			}
 			var f MeetZoneFailedPayload
@@ -369,7 +402,7 @@ func (h *Hub) serveConn(conn net.Conn) {
 				h.handlers.OnMeetZoneFailed(accID, f)
 			}
 		case "trade_progress":
-			if accID == "" {
+			if !h.isCurrentConn(accID, cc) {
 				continue
 			}
 			var p TradeProgressPayload

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use crate::world::shared::MapGrid;
 
@@ -348,6 +348,8 @@ pub struct SessionState {
     pub last_attack_sent_ms: i64,
     pub last_hit_confirm_ms: i64,
     pub last_attack_mob_ids: Vec<u8>,
+    pub recent_attacked_mobs: HashMap<u8, i64>,
+    pub mob_death_counted: HashSet<u8>,
     pub mobs_killed: u64,
     pub rival_attack_until_ms: i64,
 }
@@ -459,6 +461,8 @@ impl Default for SessionState {
             last_attack_sent_ms: 0,
             last_hit_confirm_ms: 0,
             last_attack_mob_ids: Vec::new(),
+            recent_attacked_mobs: HashMap::new(),
+            mob_death_counted: HashSet::new(),
             mobs_killed: 0,
             rival_attack_until_ms: 0,
         }

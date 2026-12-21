@@ -15,7 +15,7 @@ namespace Mod.Core
         private const int StepTimeoutMs = 5500;
         private const int MaxReplans = 4;
         private const int MaxMoveStepPx = 180;
-        private const long MapLoadSettleMs = 150L;
+        private const long MapLoadSettleMs = 300L;
         private const long MissingNpcFastFailMs = 950L;
 
         public readonly MapGraph Graph = new MapGraph(loadDefaultNroMaps: true);
@@ -539,7 +539,7 @@ namespace Mod.Core
 
         private void TriggerMapChange(bool isOffline, long nowMs)
         {
-            if (lastMapChangeReqMs > 0 && nowMs - lastMapChangeReqMs < 550L) return;
+            if (lastMapChangeReqMs > 0 && nowMs - lastMapChangeReqMs < 850L) return;
             lastMapChangeReqMs = nowMs;
             mapChangeAttempts++;
             if (isOffline) Service.gI().getMapOffline();
@@ -551,7 +551,7 @@ namespace Mod.Core
         {
             Char me = GameOps.Me;
             if (me == null || Char.ischangingMap) return;
-            if (lastMapChangeReqMs > 0 && nowMs - lastMapChangeReqMs < 550L) return;
+            if (lastMapChangeReqMs > 0 && nowMs - lastMapChangeReqMs < 850L) return;
             if (mapLoadedAtMs > 0 && nowMs - mapLoadedAtMs < MapLoadSettleMs) return;
             Waypoint wp = MatchWaypoint(edge);
             if (wp == null) return;
@@ -570,7 +570,7 @@ namespace Mod.Core
             }
 
             bool inBox = IsInsideWaypoint(me.cx, me.cy, wp.minX, wp.minY, wp.maxX, wp.maxY, TileMap.mapID, isAir);
-            if (!inBox && lastPortalMoveAtMs > 0 && nowMs - lastPortalMoveAtMs < 90L)
+            if (!inBox && lastPortalMoveAtMs > 0 && nowMs - lastPortalMoveAtMs < 125L)
                 return;
             bool nearPortal = System.Math.Abs(me.cx - tx) <= 96 && System.Math.Abs(me.cy - ty) <= 96;
             int hopCap = GameOps.ResetPointCountOnMap >= 2 ? 48 : ((GameOps.ResetPointCountOnMap >= 1 || nearPortal) ? 64 : 116);

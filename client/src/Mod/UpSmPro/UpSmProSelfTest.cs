@@ -308,7 +308,7 @@ namespace Mod.UpSmPro
             bool lootRareMoves = UpSmProLootPicker.DecideActionForItem(200, 0, true, true, 0) == LootStepKind.MovedToItem
                 && UpSmProLootPicker.DecideActionForItem(30, 12, true, true, 0) == LootStepKind.Picked
                 && UpSmProLootPicker.DecideActionForItem(200, 0, false, true, 0) == LootStepKind.Picked
-                && UpSmProLootPicker.DecideActionForItem(200, 0, false, true, 1) == LootStepKind.MovedToItem;
+                && UpSmProLootPicker.DecideActionForItem(200, 0, false, true, 1) == LootStepKind.Picked;
             loot.RecordPickAttempt(77, true, "Ngọc rồng băng 7 sao", 1000L);
             bool notYetConfirmed = !loot.TryConfirmPendingRare(true, 1200L, out _);
             bool confirmedOnce = loot.TryConfirmPendingRare(false, 1300L, out string rareOkName) && rareOkName == "Ngọc rồng băng 7 sao";
@@ -342,6 +342,34 @@ namespace Mod.UpSmPro
             check("RareLoot 2-tick/dedupe/blacklist + CoopBossKill loc Boss va xac nhan boss_cleared 3.5s + SummarizeBagItems",
                 coopCfg.CoopBossKill && lootRareMoves && notYetConfirmed && confirmedOnce && noDupRare && blacklistedItem
                 && bossFilterOk && clrEarly && clrStart && clrWait && clrFire && clrCd && bagSumOk);
+
+            // 14. Regression: TDLT 0 phut (OPT 1 = 0) khong chan BuyTdlt + Vut do blacklist slot khong vut duoc + chong nhat lai drop_item_ids
+            var optMin0 = new ItemOption { optionTemplate = new ItemOptionTemplate { id = 1 }, param = 0 };
+            var optMin30 = new ItemOption { optionTemplate = new ItemOptionTemplate { id = 1 }, param = 30 };
+            var tdltExpired = new Item { template = new ItemTemplate(521, 27, 3, "Tự động luyện tập", "", 0, 0, 0, 0, false), quantity = 1, itemOption = new[] { optMin0 } };
+            var tdltValid = new Item { template = new ItemTemplate(521, 27, 3, "Tự động luyện tập", "", 0, 0, 0, 0, false), quantity = 1, itemOption = new[] { optMin30 } };
+            bool tdltExpCheck = UpSmProShopAndBag.GetTdltRemainingMinutes(tdltExpired) == 0
+                && !UpSmProShopAndBag.IsTdltItemUsable(tdltExpired)
+                && UpSmProShopAndBag.GetTdltRemainingMinutes(tdltValid) == 30
+                && UpSmProShopAndBag.IsTdltItemUsable(tdltValid);
+            var sbTest = new UpSmProShopAndBag();
+            var dropCfg = new UpSmProConfig { AutoDropItems = true, DropItemIds = new HashSet<int> { 19, 225 }, PickAll = true };
+            var meDrop = new Char
+            {
+                arrItemBag = new[]
+                {
+                    new Item { template = new ItemTemplate(19, 12, 3, "Ngọc Rồng 6 sao", "", 0, 0, 0, 0, false), quantity = 1 },
+                    new Item { template = new ItemTemplate(225, 15, 3, "Mảnh đá vụn", "", 0, 0, 0, 0, true), quantity = 4 },
+                }
+            };
+            bool firstPickSlot0 = sbTest.FindNextDroppableBagIndex(meDrop, dropCfg, 1000L) == 0;
+            sbTest.BlacklistUndroppable(0, 19, 1000L);
+            bool skipToSlot1 = sbTest.FindNextDroppableBagIndex(meDrop, dropCfg, 2000L) == 1;
+            bool dropRejectDetect = UpSmProShopAndBag.IsDropRejectedMessage("Không thể vứt bỏ vật phẩm này");
+            var groundDrop = new ItemMap((short)50, (short)225, 100, 100, 0, 0) { template = new ItemTemplate(225, 15, 3, "Mảnh đá vụn", "", 0, 0, 0, 0, true) };
+            bool noRepickDropped = !UpSmProCombatHelper.ShouldPickItemMap(groundDrop, dropCfg, out _, out _, out _);
+            check("TDLT 0 phut phan biet ro + Vut do blacklist chong nghen + chong nhat lai item da vut",
+                tdltExpCheck && firstPickSlot0 && skipToSlot1 && dropRejectDetect && noRepickDropped);
         }
     }
 }

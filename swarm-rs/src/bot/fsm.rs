@@ -68,6 +68,7 @@ pub struct BotFsm {
     last_move_ms: i64,
     last_target_mob_id: Option<u8>,
     same_mob_miss_count: u8,
+    move_mob_stuck_ticks: u8,
     wait_mob_since_ms: i64,
     wrong_zone_since_ms: i64,
     entered_target_farm: bool,
@@ -125,6 +126,7 @@ impl BotFsm {
             last_move_ms: 0,
             last_target_mob_id: None,
             same_mob_miss_count: 0,
+            move_mob_stuck_ticks: 0,
             wait_mob_since_ms: 0,
             wrong_zone_since_ms: 0,
             entered_target_farm: false,
@@ -142,10 +144,12 @@ impl BotFsm {
         let (old_map, old_zone) = (self.goback.resolve_target_map(&self.profile), self.goback.resolve_target_zone(&self.profile));
         let (old_kilis, old_tdlt, old_tid) = (self.profile.kilis_amulet_minutes, self.profile.auto_buy_tdlt, self.profile.tdlt_item_id);
         let (old_ch, old_ch_dur, old_ch_ids) = (self.profile.auto_buy_charm, self.profile.charm_duration.clone(), self.profile.charm_item_ids.clone());
+        let (old_auto_drop, old_drop_ids) = (self.profile.auto_drop_items, self.profile.drop_item_ids.clone());
         self.profile = profile;
         if self.profile.kilis_amulet_minutes != old_kilis { self.kilis_zone.clear_fail_backoff(); }
         if self.profile.auto_buy_tdlt != old_tdlt || self.profile.tdlt_item_id != old_tid { self.shop_bag.clear_tdlt_fail_backoff(); }
         if self.profile.auto_buy_charm != old_ch || self.profile.charm_duration != old_ch_dur || self.profile.charm_item_ids != old_ch_ids { self.shop_bag.clear_charm_backoff(); }
+        if self.profile.auto_drop_items != old_auto_drop || self.profile.drop_item_ids != old_drop_ids { self.shop_bag.clear_undroppable_blacklist(); }
         let (new_map, new_zone) = (self.goback.resolve_target_map(&self.profile), self.goback.resolve_target_zone(&self.profile));
         if new_map != old_map {
             self.nav.cancel();
@@ -227,6 +231,7 @@ impl BotFsm {
         self.last_map_load_ms = now_ms;
         self.pending_zone_switch = false;
         self.wait_mob_since_ms = 0;
+        self.move_mob_stuck_ticks = 0;
         self.wrong_zone_since_ms = 0;
         self.boss_spot_wait_until_ms = 0;
         if !matches!(map_id, 21 | 22 | 23) {
@@ -483,10 +488,12 @@ impl BotFsm {
                 if is_boss && self.profile.coop_boss_kill {
                     if now_ms - self.last_boss_report_ms >= 8_000 {
                         self.last_boss_report_ms = now_ms;
-                        if self.boss_spot_wait_until_ms == 0 { self.boss_spot_wait_until_ms = now_ms + 2500; }
+                        if self.profile.dodge_boss_pk && self.boss_spot_wait_until_ms == 0 {
+                            self.boss_spot_wait_until_ms = now_ms + 350;
+                        }
                         self.outbound.push(OutboundEvent::Event { kind: "boss_spotted".into(), message: format!("{}|{}|{}", st.map_id, st.zone_id, hostile) });
                     }
-                    if now_ms < self.boss_spot_wait_until_ms {
+                    if self.profile.dodge_boss_pk && now_ms < self.boss_spot_wait_until_ms {
                         self.set_status("BossRallyWait", format!("⚔️ Gọi hội đồng diệt {}...", hostile));
                         return;
                     }
@@ -693,6 +700,9 @@ impl BotFsm {
         ) else { return };
 
         let same_mob = self.last_target_mob_id == Some(primary.mob_id);
+        if !same_mob {
+            self.move_mob_stuck_ticks = 0;
+        }
         if !same_mob || (st.last_hit_confirm_ms >= self.last_attack_ms && self.last_attack_ms > 0) {
             self.same_mob_miss_count = 0;
         }
@@ -707,23 +717,26 @@ impl BotFsm {
         if !tdlt_stand_still {
             if force_snap_center || dist_center_x > pick_rx || dist_center_y > pick_ry {
                 let is_fly = is_fly_mob(primary, world);
-                // TĐLT Blink: nhảy THẲNG vào tâm (primary.x, primary.y) giống GameScr.cs để 0% miss vì quái đi bộ lệch tâm
+                // TĐLT Blink: nhảy THẲNG vào tâm (primary.x, primary.y) giống auto-up-sm-pro
                 let stand_x = if tdlt_blink || is_fly {
                     primary.x
                 } else {
                     compute_cluster_stand_x(primary, &mob_refs, rx)
                 };
+                // Chống kẹt bậc đá/dốc (vd Map 77/81): nếu snap_floor trước đó vẫn cách Y quá tầm -> bỏ snap_floor đứng ngang quái!
+                let use_snap = !is_fly && self.move_mob_stuck_ticks < 2;
                 let moved = if tdlt_blink {
-                    step_tdlt_blink(st, &mut self.last_move_ms, stand_x, primary.y, !is_fly, now_ms, out_pkts)
+                    step_tdlt_blink(st, &mut self.last_move_ms, stand_x, primary.y, use_snap, now_ms, out_pkts)
                 } else {
-                    step_move_bounded(st, &mut self.last_move_ms, stand_x, primary.y, 108, !is_fly, now_ms, out_pkts)
+                    step_move_bounded(st, &mut self.last_move_ms, stand_x, primary.y, 108, use_snap, now_ms, out_pkts)
                 };
-                // Nếu chưa blink được (cooldown 90ms) hoặc vẫn ngoài tầm thật -> đợi tick kế, cấm xả đòn hụt!
                 if !moved || (st.cx - primary.x).abs() > rx || (st.cy - primary.y).abs() > ry {
+                    self.move_mob_stuck_ticks = self.move_mob_stuck_ticks.saturating_add(1);
                     self.pacer.clear_pending_preserve_confirmed(st.last_hit_confirm_ms);
                     self.set_status("MoveMob", if tdlt_blink { "Blink tàn sát" } else { "Lướt tới cụm quái" });
                     return;
                 }
+                self.move_mob_stuck_ticks = 0;
             }
         }
 
@@ -756,6 +769,7 @@ impl BotFsm {
             self.same_mob_miss_count = 0;
         }
         fire_fast_attack(st, &skill, primary, &attack_pool, tdlt_stand_still, now_ms, out_pkts);
+        self.move_mob_stuck_ticks = 0;
         self.last_target_mob_id = Some(primary.mob_id);
         self.last_attack_ms = now_ms;
         let tag = if tdlt_blink { "TĐLT Tàn sát" } else if tdlt_active { "TĐLT Đứng im" } else { "Up Chay" };

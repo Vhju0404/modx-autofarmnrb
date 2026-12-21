@@ -34,6 +34,10 @@ type Manager struct {
 	runtimes         map[string]*model.AccountRuntime
 	desiredRun      map[string]bool
 	desiredHeadless map[string]bool
+	stoppedByUser   map[string]bool
+	sessionGen      map[string]uint64
+	visiblePID      map[string]int
+	lastSwarmExitAt map[string]time.Time
 	launching       map[string]bool
 	bossZones       map[string]time.Time
 	bossAlertSentAt map[string]time.Time
@@ -75,6 +79,10 @@ func New(st *store.Store, emit EventEmitter) *Manager {
 		runtimes:         make(map[string]*model.AccountRuntime),
 		desiredRun:      make(map[string]bool),
 		desiredHeadless: make(map[string]bool),
+		stoppedByUser:   make(map[string]bool),
+		sessionGen:      make(map[string]uint64),
+		visiblePID:      make(map[string]int),
+		lastSwarmExitAt: make(map[string]time.Time),
 		launching:       make(map[string]bool),
 		bossZones:       make(map[string]time.Time),
 		bossAlertSentAt: make(map[string]time.Time),
@@ -166,14 +174,16 @@ func (m *Manager) StartAllWithMode(headless bool) (int, error) {
 	if stagger < 200*time.Millisecond {
 		stagger = 200 * time.Millisecond
 	}
-	alreadyRunning := 0
+	alreadySameMode := 0
 	m.mu.RLock()
 	for _, a := range accs {
 		if a.Role == model.RoleReceiver {
 			continue
 		}
 		if rt, ok := m.runtimes[a.ID]; ok && (rt.Status == "running" || rt.Status == "starting") {
-			alreadyRunning++
+			if (rt.RunningMode == "headless") == headless {
+				alreadySameMode++
+			}
 		}
 	}
 	m.mu.RUnlock()
@@ -194,15 +204,15 @@ func (m *Manager) StartAllWithMode(headless bool) (int, error) {
 			m.addLog("INFO", a.Username, "⏰ Bỏ qua Chạy Hết: đã đủ giới hạn giờ online hôm nay (bấm ↺ Reset giờ ngày nếu muốn chạy thêm)")
 			continue
 		}
-		if cfg.MaxTabs > 0 && alreadyRunning+started >= cfg.MaxTabs {
-			break
-		}
 		m.mu.RLock()
 		rt := m.runtimes[a.ID]
-		already := rt != nil && (rt.Status == "running" || rt.Status == "starting")
+		sameModeRunning := rt != nil && (rt.Status == "running" || rt.Status == "starting") && (rt.RunningMode == "headless") == headless
 		m.mu.RUnlock()
-		if already {
+		if sameModeRunning {
 			continue
+		}
+		if cfg.MaxTabs > 0 && alreadySameMode+started >= cfg.MaxTabs {
+			break
 		}
 		go func(id string, delay time.Duration) {
 			if delay > 0 {
@@ -220,8 +230,7 @@ func (m *Manager) StartAllWithMode(headless bool) (int, error) {
 }
 
 func (m *Manager) SwitchAccountMode(accountID string, toHeadless bool) error {
-	m.StopAccount(accountID)
-	time.Sleep(200 * time.Millisecond)
+	m.stopOneInternal(accountID, "chuyển chế độ", false)
 	return m.StartAccountWithMode(accountID, toHeadless)
 }
 
@@ -250,11 +259,36 @@ func (m *Manager) startOneInternal(accountID string, headless bool, isRelog bool
 		m.mu.Unlock()
 		return nil
 	}
+	needCleanupOld := false
+	if rt0, ok0 := m.runtimes[accountID]; ok0 {
+		if rt0.Status == "running" || rt0.Status == "starting" || rt0.PID > 0 || rt0.Connected {
+			needCleanupOld = true
+		}
+	}
+	if m.visiblePID[accountID] > 0 {
+		needCleanupOld = true
+	}
+	m.mu.Unlock()
+
+	// Bắt buộc dọn sạch phiên/tiến trình cũ (cả Visible lẫn Headless) trước khi mở mới — cấm 2 engine chạy song song 1 acc!
+	if needCleanupOld {
+		m.stopOneInternal(accountID, "dọn phiên cũ trước khi mở", true)
+	}
+
+	m.mu.Lock()
+	if m.launching[accountID] {
+		m.mu.Unlock()
+		return nil
+	}
 	m.launching[accountID] = true
+	m.sessionGen[accountID]++
+	myGen := m.sessionGen[accountID]
 	m.desiredRun[accountID] = true
 	m.desiredHeadless[accountID] = headless
+	delete(m.stoppedByUser, accountID)
 	rt := m.getOrCreateRuntimeLocked(accountID)
 	rt.Status = "starting"
+	rt.Connected = false
 	rt.LastError = ""
 	if headless {
 		rt.RunningMode = "headless"
@@ -266,6 +300,7 @@ func (m *Manager) startOneInternal(accountID string, headless bool, isRelog bool
 		rt.Stats.Relogs++
 	}
 	m.mu.Unlock()
+	m.emitState()
 
 	defer func() {
 		m.mu.Lock()
@@ -280,16 +315,22 @@ func (m *Manager) startOneInternal(accountID string, headless bool, isRelog bool
 	prx, err := m.resolveProxyForAccount(acc, cfg, forceRotate)
 	if err != nil {
 		m.mu.Lock()
-		r := m.getOrCreateRuntimeLocked(accountID)
-		r.Status = "error"
-		r.LastError = err.Error()
-		delete(m.desiredRun, accountID)
+		if m.sessionGen[accountID] == myGen {
+			r := m.getOrCreateRuntimeLocked(accountID)
+			r.Status = "error"
+			r.LastError = err.Error()
+			delete(m.desiredRun, accountID)
+		}
 		m.mu.Unlock()
 		m.addLog("ERROR", acc.Username, err.Error())
 		return err
 	}
 
 	m.mu.Lock()
+	if !m.desiredRun[accountID] || m.sessionGen[accountID] != myGen {
+		m.mu.Unlock()
+		return nil
+	}
 	r0 := m.getOrCreateRuntimeLocked(accountID)
 	r0.ActiveProxy = prx.DisplayLabel
 	r0.FlashSession = prx.FlashSession
@@ -325,14 +366,23 @@ func (m *Manager) startOneInternal(accountID string, headless bool, isRelog bool
 		pid, err := m.swarm.StartSession(cfg.GameExePath, req)
 		if err != nil {
 			m.mu.Lock()
-			r := m.getOrCreateRuntimeLocked(accountID)
-			r.Status = "error"
-			r.LastError = err.Error()
+			if m.sessionGen[accountID] == myGen {
+				r := m.getOrCreateRuntimeLocked(accountID)
+				r.Status = "error"
+				r.LastError = err.Error()
+			}
 			m.mu.Unlock()
 			m.addLog("ERROR", acc.Username, "Lỗi mở phiên ẩn Rust: "+err.Error())
 			return err
 		}
 		m.mu.Lock()
+		if !m.desiredRun[accountID] || m.sessionGen[accountID] != myGen {
+			m.mu.Unlock()
+			if m.swarm != nil {
+				m.swarm.StopSession(accountID)
+			}
+			return nil
+		}
 		r := m.getOrCreateRuntimeLocked(accountID)
 		r.PID = pid
 		r.HWND = 0
@@ -361,6 +411,12 @@ func (m *Manager) startOneInternal(accountID string, headless bool, isRelog bool
 		TitlePrefix:  cfg.WindowTitlePrefix,
 		OnProcessStarted: func(pid int) {
 			m.mu.Lock()
+			if !m.desiredRun[accountID] || m.sessionGen[accountID] != myGen {
+				m.mu.Unlock()
+				_ = desktop.KillProcess(pid)
+				return
+			}
+			m.visiblePID[accountID] = pid
 			r := m.getOrCreateRuntimeLocked(accountID)
 			r.PID = pid
 			r.Status = "running"
@@ -371,18 +427,31 @@ func (m *Manager) startOneInternal(accountID string, headless bool, isRelog bool
 	})
 	if err != nil {
 		m.mu.Lock()
-		r := m.getOrCreateRuntimeLocked(accountID)
-		r.Status = "error"
-		r.LastError = err.Error()
+		if m.sessionGen[accountID] == myGen {
+			r := m.getOrCreateRuntimeLocked(accountID)
+			r.Status = "error"
+			r.LastError = err.Error()
+		}
 		m.mu.Unlock()
 		m.addLog("ERROR", acc.Username, "Lỗi mở tab game: "+err.Error())
 		return err
 	}
+	m.mu.Lock()
+	if !m.desiredRun[accountID] || m.sessionGen[accountID] != myGen {
+		delete(m.visiblePID, accountID)
+		m.mu.Unlock()
+		if res.PID > 0 {
+			_ = desktop.KillProcess(res.PID)
+		}
+		return nil
+	}
+	m.visiblePID[accountID] = res.PID
 	if res.HWND != 0 {
-		m.mu.Lock()
 		r := m.getOrCreateRuntimeLocked(accountID)
 		r.HWND = res.HWND
-		m.mu.Unlock()
+	}
+	m.mu.Unlock()
+	if res.HWND != 0 {
 		m.ScheduleAutoArrange()
 	}
 	m.addLog("INFO", acc.Username, fmt.Sprintf("👁 Mở tab game PID=%d (%s · %s)", res.PID, sv.Name, prx.DisplayLabel))
@@ -393,54 +462,112 @@ func (m *Manager) stopOneInternal(accountID, reason string, keepDesired bool) {
 	acc, hasAcc := m.store.GetAccountByID(accountID)
 	m.ClearPendingCaptcha(accountID)
 
+	swarmPID := 0
+	if m.swarm != nil {
+		swarmPID = m.swarm.PID()
+	}
+	hubPID := 0
+	if m.hub != nil {
+		hubPID = m.hub.ClientPID(accountID)
+	}
+
 	m.mu.Lock()
+	m.sessionGen[accountID]++
 	if !keepDesired {
 		delete(m.desiredRun, accountID)
+		delete(m.desiredHeadless, accountID)
+		m.stoppedByUser[accountID] = true
 	}
 	rt, ok := m.runtimes[accountID]
-	var pid int
+	var rtPID int
 	var mode string
+	vpid := m.visiblePID[accountID]
+	delete(m.visiblePID, accountID)
 	if ok {
-		pid = rt.PID
+		rtPID = rt.PID
 		mode = rt.RunningMode
 		rt.Status = "stopped"
 		rt.Connected = false
 		rt.PID = 0
 		rt.HWND = 0
 		rt.RamMB = 0
+		rt.BossRallyActive = false
+		rt.BossRallyZone = -1
+		rt.BossRallyName = ""
 	}
 	m.mu.Unlock()
 
-	if mode == "headless" {
-		if m.swarm != nil {
-			m.swarm.StopSession(accountID)
-		}
-	} else {
-		if m.hub != nil && m.hub.IsConnected(accountID) {
+	// Luôn dừng CẢ phiên ẩn Rust lẫn tiến trình hiện .NET (diệt sạch tiến trình mồ côi khi từng chuyển chế độ)
+	if m.swarm != nil {
+		m.swarm.StopSession(accountID)
+	}
+	if m.hub != nil {
+		if m.hub.IsConnected(accountID) {
 			_ = m.hub.SendTo(accountID, socket.ServerCmd{Cmd: "exit"})
 		}
-		if pid > 0 {
-			go func(p int) {
-				time.Sleep(400 * time.Millisecond)
+		m.hub.DisconnectClient(accountID)
+	}
+
+	pidsToKill := make([]int, 0, 3)
+	addKill := func(p int) {
+		if p <= 0 || (swarmPID > 0 && p == swarmPID) {
+			return
+		}
+		for _, ex := range pidsToKill {
+			if ex == p {
+				return
+			}
+		}
+		pidsToKill = append(pidsToKill, p)
+	}
+	addKill(vpid)
+	if mode != "headless" {
+		addKill(rtPID)
+	}
+	addKill(hubPID)
+
+	if len(pidsToKill) > 0 {
+		deadline := time.Now().Add(450 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			anyAlive := false
+			for _, p := range pidsToKill {
 				if desktop.IsProcessAlive(p) {
-					_ = desktop.KillProcess(p)
+					anyAlive = true
+					break
 				}
-			}(pid)
+			}
+			if !anyAlive {
+				break
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		for _, p := range pidsToKill {
+			if desktop.IsProcessAlive(p) {
+				_ = desktop.KillProcess(p)
+			}
 		}
 	}
 
-	if hasAcc && pid > 0 {
+	if hasAcc && (rtPID > 0 || vpid > 0 || hubPID > 0) && !keepDesired {
 		m.addLog("INFO", acc.Username, fmt.Sprintf("Đã dừng phiên (%s)", reason))
-		if mode != "headless" {
+		if mode != "headless" || len(pidsToKill) > 0 {
 			m.ScheduleAutoArrange()
 		}
 	}
+	m.emitState()
 }
 
 func (m *Manager) handleSwarmExit(accountID, reason string) {
 	m.mu.Lock()
 	rt, ok := m.runtimes[accountID]
-	wantRelog := m.desiredRun[accountID]
+	wantRelog := m.desiredRun[accountID] && m.desiredHeadless[accountID] && !m.stoppedByUser[accountID]
+	exitGen := m.sessionGen[accountID]
+	now := time.Now()
+	backoff := 3 * time.Second
+	if prev, has := m.lastSwarmExitAt[accountID]; has && now.Sub(prev) < 15*time.Second {
+		backoff = 8 * time.Second
+	}
+	m.lastSwarmExitAt[accountID] = now
 	if ok && rt.RunningMode == "headless" {
 		rt.Status = "stopped"
 		rt.Connected = false
@@ -448,15 +575,19 @@ func (m *Manager) handleSwarmExit(accountID, reason string) {
 	}
 	m.mu.Unlock()
 	if wantRelog && m.store.GetSettings().AutoRelog {
-		go func() {
-			time.Sleep(3 * time.Second)
+		go func(gen uint64, wait time.Duration) {
+			select {
+			case <-time.After(wait):
+			case <-m.ctx.Done():
+				return
+			}
 			m.mu.RLock()
-			stillWant := m.desiredRun[accountID]
+			stillWant := m.desiredRun[accountID] && m.desiredHeadless[accountID] && !m.stoppedByUser[accountID] && m.sessionGen[accountID] == gen
 			m.mu.RUnlock()
 			if stillWant {
 				_ = m.startOneInternal(accountID, true, true)
 			}
-		}()
+		}(exitGen, backoff)
 	}
 	m.emitState()
 }

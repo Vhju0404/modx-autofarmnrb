@@ -23,7 +23,7 @@ namespace Mod.UpSmPro
     /// - Cất đồ SKH & >= N sao vào Rương Nhà (Service.getItem(1, idx))
     /// - Bán rác nhanh (Service.saleItem) & Cộng Tiềm Năng tự động (upPotential 100/10/1).
     /// </summary>
-    public sealed class UpSmProShopAndBag
+    public sealed partial class UpSmProShopAndBag
     {
         public const int SantaMapId = 5;
         public const int SantaNpcId = 39;
@@ -127,9 +127,12 @@ namespace Mod.UpSmPro
         {
             shopOpened = false;
             sellPendingIdx = -1;
-            pendingDropSlot = -1;
+            ResetPendingDrop();
             lastTdltBuySentAtMs = 0;
             tdltAttemptStartAtMs = 0;
+            tdltMinsBeforeBuy = -1;
+            tdltSlotsBeforeBuy = -1;
+            tdltTriedAltBuyType = false;
             charmAttemptStartAtMs = 0;
             charmCursor = 0;
             if (hidePanels)
@@ -144,6 +147,7 @@ namespace Mod.UpSmPro
             Item[][] shop = me?.arrItemShop;
             if (shop != null)
             {
+                bool hasSpec = false, hasGold = false, hasCoin = false;
                 for (int t = 0; t < shop.Length; t++)
                 {
                     Item[] tab = shop[t];
@@ -152,22 +156,48 @@ namespace Mod.UpSmPro
                     {
                         Item it = tab[i];
                         if (it?.template == null || it.template.id != itemId) continue;
-                        if (it.isBuySpec || it.buySpec > 0) return 3;
-                        if (fallbackType == 0)
-                        {
-                            if (it.buyCoin > 0) return 0;
-                            if (it.buyGold > 0) return 1;
-                        }
-                        else
-                        {
-                            if (it.buyGold > 0) return 1;
-                            if (it.buyCoin > 0) return 0;
-                        }
-                        return fallbackType;
+                        if (it.isBuySpec || it.buySpec > 0) hasSpec = true;
+                        if (it.buyGold > 0) hasGold = true;
+                        if (it.buyCoin > 0) hasCoin = true;
+                    }
+                }
+                if (hasSpec || hasGold || hasCoin)
+                {
+                    if (fallbackType == 0)
+                    {
+                        if (hasCoin) return 0;
+                        if (hasGold) return 1;
+                        if (hasSpec) return 3;
+                    }
+                    else
+                    {
+                        // Nếu shop có bán bằng Hồng ngọc/đặc biệt và nhân vật hết Ngọc xanh -> ưu tiên buyType=3
+                        if (hasSpec && (!hasGold || (me != null && me.luong <= 0 && me.luongKhoa > 0))) return 3;
+                        if (hasGold) return 1;
+                        if (hasSpec) return 3;
+                        if (hasCoin) return 0;
                     }
                 }
             }
             return fallbackType;
+        }
+
+        public static bool HasAlternateSpecBuy(Char me, int itemId)
+        {
+            Item[][] shop = me?.arrItemShop;
+            if (shop == null) return false;
+            for (int t = 0; t < shop.Length; t++)
+            {
+                Item[] tab = shop[t];
+                if (tab == null) continue;
+                for (int i = 0; i < tab.Length; i++)
+                {
+                    Item it = tab[i];
+                    if (it?.template != null && it.template.id == itemId && (it.isBuySpec || it.buySpec > 0))
+                        return true;
+                }
+            }
+            return false;
         }
 
         public static int TotalGems(Char me)
@@ -214,10 +244,22 @@ namespace Mod.UpSmPro
 
         public void OnServerText(string text, long nowMs)
         {
-            if (!UpSmProKilisZone.IsShopBlockedMessage(text)) return;
-            if (tdltAttemptStartAtMs > 0)
+            if (pendingDropSlot >= 0 && IsDropRejectedMessage(text))
             {
-                LatchTdltGemFail(GameOps.Me, nowMs, GemFailBackoffMs);
+                BlacklistUndroppable(pendingDropSlot, pendingDropTemplateId, nowMs);
+                ResetPendingDrop();
+            }
+            if (!UpSmProKilisZone.IsShopBlockedMessage(text)) return;
+            if (tdltAttemptStartAtMs > 0 && lastTdltBuySentAtMs > 0)
+            {
+                Char me = GameOps.Me;
+                if (!tdltTriedAltBuyType && me != null && me.luongKhoa > 0 && HasAlternateSpecBuy(me, UpSmProConfig.ItemTdlt))
+                {
+                    tdltTriedAltBuyType = true;
+                    lastTdltBuySentAtMs = 0;
+                    return;
+                }
+                LatchTdltGemFail(me, nowMs, GemFailBackoffMs);
                 ResetShopState(hidePanels: true);
             }
             if (charmAttemptStartAtMs > 0)
@@ -230,15 +272,16 @@ namespace Mod.UpSmPro
 
         public bool HandleItemRequest(sbyte itemAction, sbyte where, sbyte index, UpSmProConfig cfg, long nowMs)
         {
-            if (cfg == null || !cfg.AutoDropItems || where != 1 || (itemAction != 0 && itemAction != 1)
+            if (cfg == null || !cfg.AutoDropItems || where != 1
                 || pendingDropSlot != index || nowMs - pendingDropSentAtMs > 4000L)
                 return false;
             if (!IsBagSlotAllowedToDrop(GameOps.Me, index, cfg))
             {
-                pendingDropSlot = -1;
+                ResetPendingDrop();
                 return false;
             }
-            pendingDropSlot = -1;
+            pendingDropConfirmed = true;
+            pendingDropSentAtMs = nowMs;
             lastDropAtMs = nowMs;
             Service.gI().useItem((sbyte)(itemAction != 0 ? 2 : 3), where, index, -1);
             return true;
@@ -338,21 +381,8 @@ namespace Mod.UpSmPro
                     lastFusionUseAtMs = nowMs;
             }
 
-            // 6. Auto Vứt Item theo ID ngay tại bãi (cmd=-43 bước 1 xin vứt -> HandleItemRequest tự xác nhận)
-            if (pendingDropSlot >= 0 && nowMs - pendingDropSentAtMs > 4000L)
-                pendingDropSlot = -1;
-            if (cfg.AutoDropItems && cfg.DropItemIds != null && cfg.DropItemIds.Count > 0
-                && pendingDropSlot < 0 && nowMs - lastDropAtMs >= 750L)
-            {
-                int dIdx = FindDroppableBagIndex(me, cfg);
-                if (dIdx >= 0 && ActionGate.TryPass(ActionChannel.Item))
-                {
-                    pendingDropSlot = dIdx;
-                    pendingDropSentAtMs = nowMs;
-                    lastDropAtMs = nowMs;
-                    Service.gI().useItem(1, 1, (sbyte)dIdx, -1);
-                }
-            }
+            // 6. Auto Vứt Item theo ID ngay tại bãi (blacklist slot không vứt được để không bao giờ nghẽn slot sau)
+            TickAutoDropItems(me, cfg, nowMs);
 
             // 7. Auto Sử Dụng Item theo ID (nhận biết icon buff trong Char.vItemTime + chu kỳ dự phòng)
             if (cfg.AutoUseItems && cfg.UseItemIds != null && cfg.UseItemIds.Count > 0
@@ -391,19 +421,27 @@ namespace Mod.UpSmPro
         {
             if (me == null) return BagShopTask.None;
 
-            // Dùng TĐLT có sẵn trong túi (tôn trọng UseTdltIfHave, hỗ trợ đủ 521/1523/1524, giãn 2.5s chống cắn trùng)
+            // Dùng TĐLT còn phút trong túi (bỏ qua #521 đã về 0 phút -> đi Santa mua nạp thêm phút!)
+            if (tdltActive)
+                ResetTdltUseFailure();
             if (cfg.TrainMode == "tdlt" && !tdltActive)
             {
                 if (tdltFailLuong >= 0 && (me.luong > tdltFailLuong || me.luongKhoa > tdltFailLuongKhoa))
                     ClearTdltFailBackoff();
                 if (nowMs - lastTdltUseAtMs < 2500L) return BagShopTask.None;
-                int idx = FindAnyTdltBagIndex(cfg.TdltItemId);
-                if (idx >= 0)
+                int usableIdx = FindUsableTdltBagIndex(me, cfg.TdltItemId);
+                if (usableIdx >= 0)
                 {
-                    if (cfg.UseTdltIfHave && GameOps.UseBagItem(idx)) lastTdltUseAtMs = nowMs;
+                    if (cfg.UseTdltIfHave && GameOps.UseBagItem(usableIdx))
+                    {
+                        lastTdltUseAtMs = nowMs;
+                        if (tdltUseFailSlot == usableIdx) tdltUseFailCount++;
+                        else { tdltUseFailSlot = usableIdx; tdltUseFailCount = 1; }
+                    }
                     return BagShopTask.None;
                 }
-                if (cfg.AutoBuyTdlt && nowMs >= tdltRetryAfterMs && TotalGems(me) >= 1 && GameOps.FreeBagSlots() > 0)
+                bool hasBagSpaceOrExistingTdlt = GameOps.FreeBagSlots() > 0 || FindAnyTdltBagIndex(cfg.TdltItemId) >= 0;
+                if (cfg.AutoBuyTdlt && nowMs >= tdltRetryAfterMs && TotalGems(me) >= 1 && hasBagSpaceOrExistingTdlt)
                     return BagShopTask.BuyTdlt;
             }
 
@@ -461,15 +499,24 @@ namespace Mod.UpSmPro
             if (isTdlt)
             {
                 if (tdltRetryAfterMs > nowMs) { ResetShopState(hidePanels: true); return true; }
-                int existing = FindAnyTdltBagIndex(itemId);
-                if (existing >= 0)
+                int curMins = GetTotalTdltMinutes(me);
+                int curSlots = CountAnyTdltSlots(me);
+                int usable = FindUsableTdltBagIndex(me, itemId);
+                bool boughtNewTime = lastTdltBuySentAtMs > 0
+                    && ((tdltMinsBeforeBuy >= 0 && curMins > tdltMinsBeforeBuy)
+                        || (usable >= 0 && tdltSlotsBeforeBuy >= 0 && curSlots > tdltSlotsBeforeBuy));
+                bool alreadyHasUsable = lastTdltBuySentAtMs == 0 && usable >= 0;
+                if (boughtNewTime || alreadyHasUsable)
                 {
-                    if (GameOps.UseBagItem(existing)) lastTdltUseAtMs = nowMs;
+                    ResetTdltUseFailure();
+                    int useSlot = usable >= 0 ? usable : FindAnyTdltBagIndex(itemId);
+                    if (useSlot >= 0 && GameOps.UseBagItem(useSlot)) lastTdltUseAtMs = nowMs;
                     ClearTdltFailBackoff();
                     ResetShopState(hidePanels: true);
                     return true;
                 }
-                if (TotalGems(me) < 1 || GameOps.FreeBagSlots() <= 0)
+                bool hasSpace = GameOps.FreeBagSlots() > 0 || FindAnyTdltBagIndex(itemId) >= 0;
+                if (TotalGems(me) < 1 || !hasSpace)
                 {
                     LatchTdltGemFail(me, nowMs, GemFailBackoffMs);
                     ResetShopState(hidePanels: true);
@@ -505,10 +552,14 @@ namespace Mod.UpSmPro
                         ResetShopState(hidePanels: true);
                         return true;
                     }
+                    tdltMinsBeforeBuy = GetTotalTdltMinutes(me);
+                    tdltSlotsBeforeBuy = CountAnyTdltSlots(me);
                     lastTdltBuySentAtMs = nowMs;
                 }
                 lastShopActionAtMs = nowMs;
-                sbyte buyType = ResolveShopBuyType(me, itemId, isTdlt ? (sbyte)1 : (sbyte)0);
+                sbyte buyType = tdltTriedAltBuyType
+                    ? (sbyte)3
+                    : ResolveShopBuyType(me, itemId, isTdlt ? (sbyte)1 : (sbyte)0);
                 Service.gI().buyItem(buyType, itemId, 0);
                 return false;
             }
@@ -643,118 +694,6 @@ namespace Mod.UpSmPro
             return false;
         }
 
-        public static int FindStorableBagIndex(Char me, UpSmProConfig cfg)
-        {
-            Item[] bag = me?.arrItemBag;
-            if (bag == null) return -1;
-            for (int i = 0; i < bag.Length; i++)
-            {
-                Item it = bag[i];
-                if (it?.template == null) continue;
-                bool isSkh = cfg.KeepAllSkh && GameOps.IsSkhItem(it);
-                bool isStar = cfg.MinKeepStars > 0 && UpSmProCombatHelper.GetItemStarCount(it) >= cfg.MinKeepStars;
-                if (isSkh || isStar) return i;
-            }
-            return -1;
-        }
-
-        public static bool IsPorataId(int tplId)
-            => tplId == UpSmProConfig.ItemPorata1 || tplId == UpSmProConfig.ItemPorata2 || tplId == UpSmProConfig.ItemPorata3;
-
-        public static bool IsProtectedDropItem(int tplId, int itemType)
-        {
-            if (itemType == 6) return true; // Đậu thần
-            return tplId == UpSmProConfig.ItemPorata1
-                || tplId == UpSmProConfig.ItemPorata2
-                || tplId == UpSmProConfig.ItemPorata3
-                || tplId == UpSmProConfig.ItemGoldBar
-                || IsTdltItemId(tplId)
-                || tplId == UpSmProConfig.ItemNhoTim
-                || tplId == UpSmProConfig.ItemNhoXanh
-                || tplId == 193
-                || tplId == 194;
-        }
-
-        public static int PickPorataBagIndex()
-        {
-            int p3 = GameOps.FindBagIndexByTemplate(UpSmProConfig.ItemPorata3);
-            if (p3 >= 0) return p3;
-            int p2 = GameOps.FindBagIndexByTemplate(UpSmProConfig.ItemPorata2);
-            if (p2 >= 0) return p2;
-            return GameOps.FindBagIndexByTemplate(UpSmProConfig.ItemPorata1);
-        }
-
-        public static bool HasActiveItemTimeIcon(int iconId)
-        {
-            if (iconId <= 0 || Char.vItemTime == null) return false;
-            for (int i = 0; i < Char.vItemTime.size(); i++)
-            {
-                if (Char.vItemTime.elementAt(i) is ItemTime it && it.idIcon == iconId)
-                    return true;
-            }
-            return false;
-        }
-
-        public static bool IsBagSlotAllowedToDrop(Char me, int slotIdx, UpSmProConfig cfg)
-        {
-            Item[] bag = me?.arrItemBag;
-            if (bag == null || slotIdx < 0 || slotIdx >= bag.Length || cfg?.DropItemIds == null || cfg.DropItemIds.Count == 0)
-                return false;
-            Item it = bag[slotIdx];
-            if (it?.template == null || it.quantity <= 0) return false;
-            int tplId = it.template.id;
-            if (!cfg.DropItemIds.Contains(tplId)) return false;
-            int type = it.template.type;
-            if (IsProtectedDropItem(tplId, type) || NrbInventory.IsNrbProtectedId(tplId, cfg.NrbPouchItemIds)) return false;
-            if (GameOps.IsSkhItem(it)) return false;
-            if (type >= 0 && type <= 4 && UpSmProCombatHelper.GetItemStarCount(it) >= cfg.MinKeepStars) return false;
-            return true;
-        }
-
-        public static int FindDroppableBagIndex(Char me, UpSmProConfig cfg)
-        {
-            Item[] bag = me?.arrItemBag;
-            if (bag == null || cfg?.DropItemIds == null || cfg.DropItemIds.Count == 0) return -1;
-            for (int i = 0; i < bag.Length; i++)
-            {
-                if (IsBagSlotAllowedToDrop(me, i, cfg)) return i;
-            }
-            return -1;
-        }
-
-        public static int FindTrashBagIndex(Char me, UpSmProConfig cfg)
-        {
-            Item[] bag = me?.arrItemBag;
-            if (bag == null) return -1;
-            for (int i = 0; i < bag.Length; i++)
-            {
-                Item it = bag[i];
-                if (it?.template == null) continue;
-                if (NrbInventory.IsNrbProtectedId(it.template.id, cfg.NrbPouchItemIds)) continue;
-                int type = it.template.type;
-                // Chỉ bán trang bị trắng/thường (type 0..4), tuyệt đối không bán SKH, đồ >= MinKeepStars, Thỏi vàng, TĐLT, Đậu, Nho, Capsule
-                if (type < 0 || type > 4) continue;
-                if (GameOps.IsSkhItem(it)) continue;
-                if (UpSmProCombatHelper.GetItemStarCount(it) >= cfg.MinKeepStars) continue;
-                return i;
-            }
-            return -1;
-        }
-
-        private static int PickGrapeBagIndex(string pref)
-        {
-            if (pref == "purple")
-            {
-                int p = GameOps.FindBagIndexByTemplate(UpSmProConfig.ItemNhoTim);
-                return p >= 0 ? p : GameOps.FindBagIndexByTemplate(UpSmProConfig.ItemNhoXanh);
-            }
-            if (pref == "green")
-            {
-                int g = GameOps.FindBagIndexByTemplate(UpSmProConfig.ItemNhoXanh);
-                return g >= 0 ? g : GameOps.FindBagIndexByTemplate(UpSmProConfig.ItemNhoTim);
-            }
-            int gAuto = GameOps.FindBagIndexByTemplate(UpSmProConfig.ItemNhoXanh);
-            return gAuto >= 0 ? gAuto : GameOps.FindBagIndexByTemplate(UpSmProConfig.ItemNhoTim);
-        }
+        // Helper các hàm tĩnh kiểm tra túi / đồ bảo vệ đã tách sang UpSmProShopAndBag.TdltDrop.cs
     }
 }

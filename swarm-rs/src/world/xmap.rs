@@ -11,7 +11,7 @@ pub use crate::world::nav_move::{
 };
 use crate::world::shared::{is_air_map, is_offline_map, SharedWorld};
 
-const MAP_LOAD_SETTLE_MS: i64 = 150;
+const MAP_LOAD_SETTLE_MS: i64 = 300;
 const MISSING_NPC_FAST_FAIL_MS: i64 = 950;
 
 /// Per-session navigation controller mirroring `MapRouter.cs`.
@@ -404,14 +404,14 @@ impl Navigator {
             ));
         }
 
-        if now_ms - self.last_change_req_ms < 550 {
+        if now_ms - self.last_change_req_ms < 850 {
             return;
         }
         self.last_dst_x = tx;
         self.last_dst_y = ty;
         let inside_before = is_inside_wp(st.cx, st.cy, &wp, st.map_id);
         if !inside_before {
-            if now_ms - self.last_move_ms < 90 {
+            if now_ms - self.last_move_ms < 125 {
                 return;
             }
             self.last_move_ms = now_ms;

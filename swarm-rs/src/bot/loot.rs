@@ -10,9 +10,11 @@ use crate::state::SessionState;
 use crate::world::shared::SharedWorld;
 
 pub const MELEE_PICK_RANGE_PX: i16 = 36;
-pub const MAX_ATTEMPTS_PER_ITEM: u8 = 4;
+pub const MAX_ATTEMPTS_PER_ITEM: u8 = 3;
+pub const MAX_RARE_MOVE_ATTEMPTS: u8 = 4;
+pub const MAX_RARE_CHASE_MS: i64 = 2500;
 pub const ITEM_BLACKLIST_MS: i64 = 15_000;
-pub const PICK_COOLDOWN_MS: i64 = 320;
+pub const PICK_COOLDOWN_MS: i64 = 380;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LootStepKind {
@@ -30,6 +32,7 @@ pub enum LootStepKind {
 pub struct LootPicker {
     pick_attempts: HashMap<i16, u8>,
     move_attempts: HashMap<i16, u8>,
+    rare_chase_start_ms: HashMap<i16, i64>,
     blacklist_until_ms: HashMap<i16, i64>,
     reported_rare_ids: HashSet<i16>,
     counted_gem_ids: HashSet<i16>,
@@ -41,6 +44,7 @@ impl LootPicker {
     pub fn reset_for_map_change(&mut self) {
         self.pick_attempts.clear();
         self.move_attempts.clear();
+        self.rare_chase_start_ms.clear();
         self.blacklist_until_ms.clear();
         self.reported_rare_ids.clear();
         self.counted_gem_ids.clear();
@@ -54,6 +58,7 @@ impl LootPicker {
                 self.blacklist_until_ms.remove(&item_map_id);
                 self.pick_attempts.remove(&item_map_id);
                 self.move_attempts.remove(&item_map_id);
+                self.rare_chase_start_ms.remove(&item_map_id);
                 return false;
             }
             return true;
@@ -65,8 +70,8 @@ impl LootPicker {
         dx: i16,
         dy: i16,
         is_rare: bool,
-        tdlt_active: bool,
-        prev_attempts: u8,
+        _tdlt_active: bool,
+        _prev_attempts: u8,
     ) -> LootStepKind {
         if dx <= MELEE_PICK_RANGE_PX && dy <= MELEE_PICK_RANGE_PX {
             return LootStepKind::Picked;
@@ -74,10 +79,8 @@ impl LootPicker {
         if is_rare {
             return LootStepKind::MovedToItem;
         }
-        if tdlt_active && prev_attempts == 0 {
-            return LootStepKind::Picked;
-        }
-        LootStepKind::MovedToItem
+        // Đồ thường (vàng/ngọc/đồ trắng): nhặt tại chỗ chuẩn auto-up-sm-pro, KHÔNG ngắt combat chạy đi nhặt!
+        LootStepKind::Picked
     }
 
     fn try_confirm_pending_rare(&mut self, st: &SessionState, now_ms: i64) -> Option<String> {
@@ -115,12 +118,23 @@ impl LootPicker {
             confirmed_rare = Some(nm);
         }
 
+        if st.items.is_empty() {
+            return (LootStepKind::None, confirmed_rare);
+        }
+        // Chuẩn auto-up-sm-pro: giãn nhịp quét 380ms ở nhánh thường (chỉ vượt nhịp nếu đang đuổi đồ hiếm)
+        if self.last_pick_sent_ms > 0
+            && now_ms - self.last_pick_sent_ms < PICK_COOLDOWN_MS
+            && self.rare_chase_start_ms.is_empty()
+        {
+            return (LootStepKind::None, confirmed_rare);
+        }
+
         let free_slots = st.free_bag_slots();
         let reserve_slots = p.nrb_min_free_bag_slots.max(1);
         let normal_max_dist = if tdlt_active {
             if has_mob_in_range { 180 } else { 10_000 }
         } else {
-            160
+            120
         };
         let rare_max_dist = 10_000i32;
 
@@ -163,7 +177,7 @@ impl LootPicker {
             }
         }
 
-        let Some((imid, ix, iy, best_dist, is_rare, is_gem, nm)) = best else {
+        let Some((imid, ix, iy, _best_dist, is_rare, is_gem, nm)) = best else {
             return (LootStepKind::None, confirmed_rare);
         };
 
@@ -173,27 +187,25 @@ impl LootPicker {
         let decision = Self::decide_action_for_item(dx, dy, is_rare, tdlt_active, prev_attempts);
 
         if decision == LootStepKind::MovedToItem {
-            if !is_rare && has_mob_in_range && best_dist > 180 {
+            // Chỉ áp sát cho đồ HIẾM với cận trên cứng (2.5s / 4 nhịp) — tuyệt đối không bao giờ treo ở "Áp sát nhặt đồ"!
+            let start_ms = *self.rare_chase_start_ms.entry(imid).or_insert(now_ms);
+            let cur_mv = self.move_attempts.get(&imid).copied().unwrap_or(0);
+            if cur_mv >= MAX_RARE_MOVE_ATTEMPTS || now_ms - start_ms >= MAX_RARE_CHASE_MS {
+                self.blacklist_until_ms.insert(imid, now_ms + ITEM_BLACKLIST_MS);
+                self.rare_chase_start_ms.remove(&imid);
                 return (LootStepKind::None, confirmed_rare);
             }
+            let snap = !crate::world::shared::is_air_map(st.map_id) && cur_mv < 2;
             let moved = if tdlt_active {
-                step_tdlt_blink(st, last_move_ms, ix, iy, false, now_ms, out_pkts)
+                step_tdlt_blink(st, last_move_ms, ix, iy, snap, now_ms, out_pkts)
             } else {
-                step_move_bounded(st, last_move_ms, ix, iy, 108, false, now_ms, out_pkts)
+                step_move_bounded(st, last_move_ms, ix, iy, 108, snap, now_ms, out_pkts)
             };
             if moved {
-                let mv = self.move_attempts.get(&imid).copied().unwrap_or(0).saturating_add(1);
-                self.move_attempts.insert(imid, mv);
-                if mv >= 12 {
-                    self.blacklist_until_ms.insert(imid, now_ms + ITEM_BLACKLIST_MS);
-                }
+                self.move_attempts.insert(imid, cur_mv.saturating_add(1));
+                return (LootStepKind::MovedToItem, confirmed_rare);
             }
-            let kind = if moved || is_rare {
-                LootStepKind::MovedToItem
-            } else {
-                LootStepKind::None
-            };
-            return (kind, confirmed_rare);
+            return (LootStepKind::None, confirmed_rare);
         }
 
         if self.last_pick_sent_ms > 0 && now_ms - self.last_pick_sent_ms < PICK_COOLDOWN_MS {
@@ -201,6 +213,7 @@ impl LootPicker {
         }
 
         self.last_pick_sent_ms = now_ms;
+        self.rare_chase_start_ms.remove(&imid);
         let next_tries = prev_attempts.saturating_add(1);
         self.pick_attempts.insert(imid, next_tries);
         if next_tries >= MAX_ATTEMPTS_PER_ITEM {

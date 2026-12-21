@@ -34,7 +34,7 @@ pub fn is_single_zone_map(map_id: u16) -> bool {
     matches!(map_id, 21 | 22 | 23 | 45 | 46 | 47 | 48 | 50 | 111 | 154)
 }
 
-fn compact_text(s: &str) -> String {
+pub(crate) fn compact_text(s: &str) -> String {
     fold_vi(s).replace(' ', "")
 }
 

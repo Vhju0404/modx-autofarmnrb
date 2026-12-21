@@ -91,6 +91,8 @@ pub fn parse_load_info_map(
 
     let n_mob = rd.read_u8()? as usize;
     st.mobs.clear();
+    st.recent_attacked_mobs.clear();
+    st.mob_death_counted.clear();
     for idx in 0..n_mob {
         let _dis = rd.read_bool()?;
         let _dm = rd.read_bool()?;
@@ -338,16 +340,24 @@ pub fn handle_mob_packet(
             if let Some(m) = st.mobs.get_mut(idx) {
                 m.hp = hp;
                 if cmd == -9 && hp <= 0 {
+                    // Không khóa mob_death_counted để gói -12 đi sau vẫn cộng đúng 1 mạng
                     m.is_die = true;
                     m.status = 0;
                 } else if hp > 0 && (m.is_die || m.status == 0) {
                     m.is_die = false;
                     m.status = 5;
+                    st.mob_death_counted.remove(&m.mob_id);
                 }
-                if st.last_attack_sent_ms > 0
-                    && now_ms - st.last_attack_sent_ms <= 650
-                    && (st.last_attack_mob_ids.contains(&m.mob_id)
-                        || (st.last_attack_mob_ids.is_empty() && st.count_other_players() == 0))
+                let tracked = st
+                    .recent_attacked_mobs
+                    .get(&m.mob_id)
+                    .map(|&t| now_ms - t <= 2200)
+                    .unwrap_or(false);
+                if tracked
+                    || (st.last_attack_sent_ms > 0
+                        && now_ms - st.last_attack_sent_ms <= 900
+                        && (st.last_attack_mob_ids.contains(&m.mob_id)
+                            || (st.last_attack_mob_ids.is_empty() && st.count_other_players() == 0)))
                 {
                     st.last_hit_confirm_ms = now_ms;
                 }
@@ -355,25 +365,15 @@ pub fn handle_mob_packet(
         }
         -12 => {
             let idx = rd.read_u8()? as usize;
-            let (mx, my, mob_id, was_alive) = if let Some(m) = st.mobs.get_mut(idx) {
-                let alive = !m.is_die && m.status != 0;
+            let (mx, my, mob_id, had_mob) = if let Some(m) = st.mobs.get_mut(idx) {
                 m.hp = 0;
                 m.is_die = true;
                 m.status = 0;
-                (m.x, m.y, m.mob_id, alive)
+                (m.x, m.y, m.mob_id, true)
             } else {
                 (0, 0, idx as u8, false)
             };
-            if was_alive && st.last_attack_sent_ms > 0 && now_ms - st.last_attack_sent_ms <= 650 {
-                let ours = st.last_attack_mob_ids.contains(&mob_id)
-                    || (st.last_attack_mob_ids.is_empty()
-                        && (st.count_other_players() == 0
-                            || ((mx - st.cx).abs() <= 240 && (my - st.cy).abs() <= 180)));
-                if ours {
-                    st.last_hit_confirm_ms = now_ms;
-                    st.mobs_killed += 1;
-                }
-            }
+            let mut drop_belongs_to_me = false;
             if rd.remaining() >= 9 {
                 let _dmg = rd.read_i64()?;
                 let _crit = rd.read_bool()?;
@@ -384,6 +384,9 @@ pub fn handle_mob_packet(
                         let ix = rd.read_i16()?;
                         let iy = rd.read_i16()?;
                         let pid = rd.read_i32()?;
+                        if st.char_id > 0 && pid == st.char_id {
+                            drop_belongs_to_me = true;
+                        }
                         st.items.push(ItemMapState {
                             item_map_id: imid,
                             template_id: tid,
@@ -392,6 +395,25 @@ pub fn handle_mob_packet(
                             player_id: pid,
                         });
                     }
+                }
+            }
+            if had_mob && !st.mob_death_counted.contains(&mob_id) {
+                let tracked = st
+                    .recent_attacked_mobs
+                    .get(&mob_id)
+                    .map(|&t| now_ms - t <= 2200)
+                    .unwrap_or(false);
+                let solo_aoe = !tracked
+                    && st.last_attack_sent_ms > 0
+                    && now_ms - st.last_attack_sent_ms <= 2200
+                    && st.last_attack_mob_ids.is_empty()
+                    && (st.count_other_players() == 0
+                        || ((mx - st.cx).abs() <= 240 && (my - st.cy).abs() <= 180));
+                if tracked || drop_belongs_to_me || solo_aoe {
+                    st.mob_death_counted.insert(mob_id);
+                    st.recent_attacked_mobs.remove(&mob_id);
+                    st.last_hit_confirm_ms = now_ms;
+                    st.mobs_killed += 1;
                 }
             }
         }
@@ -408,6 +430,7 @@ pub fn handle_mob_packet(
             let lvl_boss = rd.read_i8()?;
             let hp = rd.read_i64()?;
             if let Some(m) = st.mobs.get_mut(idx) {
+                let mid = m.mob_id;
                 m.level_boss = lvl_boss;
                 m.x = m.x_first;
                 m.y = m.y_first;
@@ -415,6 +438,7 @@ pub fn handle_mob_packet(
                 m.max_hp = hp;
                 m.status = 5;
                 m.is_die = false;
+                st.mob_death_counted.remove(&mid);
             }
         }
         -11 => {

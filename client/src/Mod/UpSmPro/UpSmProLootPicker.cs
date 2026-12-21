@@ -22,12 +22,15 @@ namespace Mod.UpSmPro
     public sealed class UpSmProLootPicker
     {
         public const int MeleePickRangePx = 36;
-        public const int MaxAttemptsPerItem = 4;
+        public const int MaxAttemptsPerItem = 3;
+        public const int MaxRareMoveAttempts = 4;
+        public const long MaxRareChaseMs = 2500L;
         public const long ItemBlacklistMs = 15_000L;
-        public const long PickCooldownMs = 320L;
+        public const long PickCooldownMs = 380L;
 
         private readonly Dictionary<int, int> pickAttempts = new Dictionary<int, int>();
         private readonly Dictionary<int, int> moveAttempts = new Dictionary<int, int>();
+        private readonly Dictionary<int, long> rareChaseStartMs = new Dictionary<int, long>();
         private readonly Dictionary<int, long> blacklistUntilMs = new Dictionary<int, long>();
         private readonly HashSet<int> reportedRareIds = new HashSet<int>();
         private readonly HashSet<int> countedGemIds = new HashSet<int>();
@@ -40,6 +43,7 @@ namespace Mod.UpSmPro
         {
             pickAttempts.Clear();
             moveAttempts.Clear();
+            rareChaseStartMs.Clear();
             blacklistUntilMs.Clear();
             reportedRareIds.Clear();
             countedGemIds.Clear();
@@ -57,6 +61,7 @@ namespace Mod.UpSmPro
                 blacklistUntilMs.Remove(itemMapId);
                 pickAttempts.Remove(itemMapId);
                 moveAttempts.Remove(itemMapId);
+                rareChaseStartMs.Remove(itemMapId);
                 return false;
             }
             return true;
@@ -64,16 +69,18 @@ namespace Mod.UpSmPro
 
         public int GetAttempts(int itemMapId) => pickAttempts.TryGetValue(itemMapId, out int c) ? c : 0;
 
-        /// <summary>Thuần logic: quyết định hành động cho 1 item mục tiêu (test độc lập được).</summary>
+        /// <summary>
+        /// Thuần logic:
+        /// - Đồ thường (vàng/ngọc/đồ trắng): CHỈ nhặt tại chỗ (chuẩn auto-up-sm-pro, không bao giờ ngắt combat chạy đi nhặt).
+        /// - Đồ hiếm (Túi NRB / NRB 1-7 sao / Thỏi vàng): nếu > 36px -> áp sát có cận trên rồi nhặt.
+        /// </summary>
         public static LootStepKind DecideActionForItem(int dx, int dy, bool isRare, bool tdltActive, int prevAttempts)
         {
             if (dx <= MeleePickRangePx && dy <= MeleePickRangePx)
                 return LootStepKind.Picked;
             if (isRare)
                 return LootStepKind.MovedToItem;
-            if (tdltActive && prevAttempts == 0)
-                return LootStepKind.Picked;
-            return LootStepKind.MovedToItem;
+            return LootStepKind.Picked;
         }
 
         /// <summary>Xác nhận item hiếm vừa nhặt đã biến mất khỏi danh sách đất -> chỉ trả tên ĐÚNG 1 lần.</summary>
@@ -108,6 +115,7 @@ namespace Mod.UpSmPro
         {
             int next = GetAttempts(itemMapId) + 1;
             pickAttempts[itemMapId] = next;
+            rareChaseStartMs.Remove(itemMapId);
             lastPickSentAtMs = nowMs;
             if (next >= MaxAttemptsPerItem)
                 blacklistUntilMs[itemMapId] = nowMs + ItemBlacklistMs;
@@ -141,9 +149,14 @@ namespace Mod.UpSmPro
                 }
             }
 
+            if (GameScr.vItemMap.size() == 0) return LootStepKind.None;
+            // Chuẩn auto-up-sm-pro: giãn nhịp quét 380ms ở nhánh thường (chỉ vượt nhịp nếu đang đuổi đồ hiếm)
+            if (lastPickSentAtMs > 0 && nowMs - lastPickSentAtMs < PickCooldownMs && rareChaseStartMs.Count == 0)
+                return LootStepKind.None;
+
             int freeSlots = GameOps.FreeBagSlots();
             int reserveSlots = System.Math.Max(1, cfg?.NrbMinFreeBagSlots ?? 2);
-            int normalMaxDist = tdltActive ? (hasMobInRange ? 180 : 10_000) : 160;
+            int normalMaxDist = tdltActive ? (hasMobInRange ? 180 : 10_000) : 120;
             const int rareMaxDist = 10_000;
 
             ItemMap best = null;
@@ -175,20 +188,30 @@ namespace Mod.UpSmPro
 
             if (decision == LootStepKind.MovedToItem)
             {
-                // Nếu là đồ thường và đang có quái sát mặt ở ngoài 180px -> nhường đánh quái trước
-                if (!bestRare && hasMobInRange && bestDist > 180)
+                // Chỉ chạy áp sát cho đồ HIẾM (NRB/TV) với cận trên cứng (2.5s / 4 nhịp) — tuyệt đối không bao giờ treo ở "Áp sát nhặt đồ"!
+                if (!rareChaseStartMs.TryGetValue(best.itemMapID, out long startMs))
+                {
+                    startMs = nowMs;
+                    rareChaseStartMs[best.itemMapID] = startMs;
+                }
+                int curMv = moveAttempts.TryGetValue(best.itemMapID, out int m) ? m : 0;
+                if (curMv >= MaxRareMoveAttempts || nowMs - startMs >= MaxRareChaseMs)
+                {
+                    blacklistUntilMs[best.itemMapID] = nowMs + ItemBlacklistMs;
+                    rareChaseStartMs.Remove(best.itemMapID);
                     return LootStepKind.None;
+                }
+                bool snap = !TileMap.isInAirMap() && curMv < 2;
                 bool moved = tdltActive
-                    ? GameOps.InstantBlinkTo(best.x, best.y, snapFloor: false)
-                    : GameOps.TeleportTo(best.x, best.y, snapFloor: false, maxHopPx: 108);
+                    ? GameOps.InstantBlinkTo(best.x, best.y, snapFloor: snap)
+                    : GameOps.TeleportTo(best.x, best.y, snapFloor: snap, maxHopPx: 108);
                 if (moved)
                 {
-                    int mv = (moveAttempts.TryGetValue(best.itemMapID, out int curMv) ? curMv : 0) + 1;
-                    moveAttempts[best.itemMapID] = mv;
-                    if (mv >= 12) blacklistUntilMs[best.itemMapID] = nowMs + ItemBlacklistMs;
+                    moveAttempts[best.itemMapID] = curMv + 1;
+                    return LootStepKind.MovedToItem;
                 }
-                // Trả MovedToItem cho đồ hiếm (và khi vừa bước tới đồ thường) để tick kế tiếp gửi pickItem sạch 2 tick riêng!
-                return (moved || bestRare) ? LootStepKind.MovedToItem : LootStepKind.None;
+                // Không khóa chết combat nếu ActionGate/cooldown tạm chặn di chuyển
+                return LootStepKind.None;
             }
 
             if (lastPickSentAtMs > 0 && nowMs - lastPickSentAtMs < PickCooldownMs)

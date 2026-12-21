@@ -1,4 +1,4 @@
-# HƯỚNG DẪN SỬ DỤNG — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.0
+# HƯỚNG DẪN SỬ DỤNG — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.1
 
 ## 1. Chuẩn bị nhanh
 - Giải nén toàn bộ file `.zip` ra một thư mục riêng (ví dụ `C:\ModX_AutoFarmNRB\`), giữ nguyên thư mục `game\`.

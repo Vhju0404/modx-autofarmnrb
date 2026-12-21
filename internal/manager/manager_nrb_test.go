@@ -177,3 +177,49 @@ func TestTelemetryBagItemsPropagateAndClearInSnapshot(t *testing.T) {
 		t.Fatalf("expected bag_items cleared after drop, got %+v", snap2.Accounts[0].Runtime.BagItems)
 	}
 }
+
+func TestStopAccountBlocksRogueTelemetryAndPreventsMobInflation(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	acc, err := st.UpsertAccount(model.Account{Username: "u_stop", Password: "p", Server: "sv7", Role: model.RoleFarm, Enabled: true})
+	if err != nil {
+		t.Fatalf("UpsertAccount: %v", err)
+	}
+	mgr := New(st, nil)
+
+	// 1. Khi acc đang chạy: đếm 500 quái
+	mgr.handleTelemetry(acc.ID, socket.TelemetryPayload{
+		CharID: 100,
+		Stats:  model.TrainStats{MobsKilled: 500, TotalHits: 700},
+	})
+	// Gói telemetry lệch nhất thời (MobsKilled=0 nhưng TotalHits>0) KHÔNG được reset LastSessionMobs gây nhân đôi!
+	mgr.handleTelemetry(acc.ID, socket.TelemetryPayload{
+		CharID: 100,
+		Stats:  model.TrainStats{MobsKilled: 0, TotalHits: 701},
+	})
+	mgr.handleTelemetry(acc.ID, socket.TelemetryPayload{
+		CharID: 100,
+		Stats:  model.TrainStats{MobsKilled: 505, TotalHits: 710},
+	})
+	snap1 := mgr.Snapshot()
+	if snap1.Accounts[0].Runtime.NrbMobsToday != 505 {
+		t.Fatalf("expected exact 505 mobs without x2 inflation, got %d", snap1.Accounts[0].Runtime.NrbMobsToday)
+	}
+
+	// 2. Sau khi người dùng bấm Dừng -> telemetry/hello đến muộn từ tiến trình cũ tuyệt đối KHÔNG được bật lại Status=running hoặc cộng quái!
+	mgr.StopAccount(acc.ID)
+	mgr.handleHello(acc.ID, acc.Username, 999999, "sig")
+	mgr.handleTelemetry(acc.ID, socket.TelemetryPayload{
+		CharID: 100,
+		Stats:  model.TrainStats{MobsKilled: 600, TotalHits: 800},
+	})
+	snap2 := mgr.Snapshot()
+	if snap2.Accounts[0].Runtime.Status != "stopped" {
+		t.Fatalf("expected status to remain stopped after StopAccount, got %q", snap2.Accounts[0].Runtime.Status)
+	}
+	if snap2.Accounts[0].Runtime.NrbMobsToday != 505 {
+		t.Fatalf("stopped account must not accept rogue mob count, got %d", snap2.Accounts[0].Runtime.NrbMobsToday)
+	}
+}
