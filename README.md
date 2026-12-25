@@ -1,6 +1,11 @@
-# MOD X · H TEAM — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.5
+# MOD X · H TEAM — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.6
 
 Tool chuyên dụng farm **Túi Ngọc Rồng Sao Băng / Bộ Ngọc Rồng Băng (tối đa 2 túi/ngày/acc)** trên nền farm siêu tốc & tự động gom toàn bộ túi về **1 Acc Nhận** cùng Server. 100% Clean-Room, mã nguồn mở, 0% Keylog.
+
+## Điểm mới v1.0.6
+- **Vá triệt để kẹt `Vào game [Booting/GameScr/offline] retry-ready` trên tab Chạy Hiện (`.NET 10` `SessionGuard.cs`):**
+  - Tự phát hiện màn hình kẹt ngoài cụm đăng nhập (`GameScr`, `TransportScr`, `ClientInput`, `ServerScr`) khi rớt mạng / proxy chập chờn / `ForceRelog`, xóa sạch cờ `Controller.isLoadingData` / socket cũ rồi gọi `doResetToLoginScr(serverScreen)` để đăng nhập lại hoàn toàn tự động.
+  - Bổ sung `IsTransitioningWorldMap` tránh báo nhầm `left-world` khi đang tải map, giữ nguyên `Cooldown` chờ server khi socket đóng và thêm watchdog cắt socket chết `15s` Auth / `18s` Boot / `30s` Download.
 
 ## Điểm mới v1.0.5
 - **Vá triệt để kẹt NPC Cui (Map 19 → Map 68 Thung lũng Nappa) cho acc NV Kuku / chưa mở Cold (`Rust & C# 1-1`):** Ưu tiên khớp `"nappa"` trước (acc đã mở Cold) rồi tới `"dongy"` / `"agree"` / `"yes"` (acc NV Kuku / MĐĐ / Rambo / Fide / Xên hiện `["Đồng ý", "Từ chối", "Đến chỗ Kuku 5 ngọc"]`), hạ `fallback = -1` (cấm bấm nhầm `"Từ chối"` hay tốn 5 ngọc) và mở `min_task_id = 20`.

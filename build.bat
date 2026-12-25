@@ -40,7 +40,7 @@ if errorlevel 1 exit /b 1
 
 echo [5/5] Verify C# Selftest + Win2012R2 PE ABI...
 game\NroClient250.exe --selftest
-if errorlevel 1 exit /b 1
+if %errorlevel% neq 0 exit /b 1
 objdump -p ModX_HTeam_AutoFarmNRB.exe | findstr /i "api-ms-win-core-synch-l1-2-0 bcryptprimitives.dll VCRUNTIME140" >nul && (echo FAIL: Win2012R2 incompatible Go PE & exit /b 1)
 objdump -p game\nro-swarm.exe | findstr /i "api-ms-win-core-synch-l1-2-0 bcryptprimitives.dll VCRUNTIME140" >nul && (echo FAIL: Win2012R2 incompatible Rust PE & exit /b 1)
 

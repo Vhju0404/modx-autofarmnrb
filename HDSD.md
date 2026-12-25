@@ -1,4 +1,7 @@
-# HƯỚNG DẪN SỬ DỤNG — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.5
+# HƯỚNG DẪN SỬ DỤNG — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.6
+
+## Điểm mới v1.0.6
+- **Vá triệt để kẹt `Vào game [Booting/GameScr/offline] retry-ready` trên tab Chạy Hiện (`.NET 10`):** tự đóng socket cũ và đưa về màn đăng nhập để vào lại game mỗi khi rớt mạng / proxy chập chờn; giữ nguyên thời gian chờ server (`Cooldown`) và tự cắt kết nối treo sau `15–18s`. *(Khi treo nhiều luồng vẫn khuyên dùng nút **👻 Chạy Ẩn** ~1 MB/acc cho siêu nhẹ).*
 
 ## Điểm mới v1.0.5
 - **Hết kẹt NPC Cui ở Thành phố Vegeta (M19 → M68 Nappa)** cho acc đang làm NV Kuku / Mập Đầu Đinh / Rambo / Fide / Xên (chưa mở Hành tinh Cold): tự chọn đúng **`Đồng ý`** (0 tốn ngọc, không bấm nhầm `Từ chối` hay nút 5 ngọc).

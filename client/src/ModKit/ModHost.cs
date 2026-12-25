@@ -22,6 +22,7 @@ namespace ModKit
         public static string HudPillText { get; set; } = "";
         public static string LastDialogText { get; private set; } = "";
         public static long LastDialogAt { get; private set; }
+        public static void ClearLastDialog() { LastDialogText = ""; LastDialogAt = 0; }
         public static string LastServerInfo { get; private set; } = "";
         public static long LastServerInfoAt { get; private set; }
         public static string LastChatPopup { get; private set; } = "";

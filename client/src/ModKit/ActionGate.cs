@@ -49,7 +49,7 @@ namespace ModKit
                 SetPolicyUnlocked(ActionChannel.Zone, 1100, 10000, 4);
                 SetPolicyUnlocked(ActionChannel.Item, 180, 2000, 7);
                 SetPolicyUnlocked(ActionChannel.Chat, 900, 5000, 3);
-                SetPolicyUnlocked(ActionChannel.Login, 1500, 15000, 3);
+                SetPolicyUnlocked(ActionChannel.Login, 1000, 15000, 5);
             }
         }
 

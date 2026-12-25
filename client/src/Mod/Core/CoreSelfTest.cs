@@ -327,6 +327,67 @@ namespace Mod.Core
             check("Xoa tau vu tru (0-gem) + Karin pillar + All-Map (127 map) + 113->52 NPC22 + Capsule vuot tau",
                 skipShipOk && karinPillarOk && allReachable && oneWayCliffOk && nrdExitOk
                 && capBeatShip == 0 && landXd == 26 && capStayFuture == -1 && dropAnchorCount == 1 && safeClan156);
+
+            // 22. Hoi quy P0 [Booting/GameScr/offline] retry-ready: NeedsResetToLoginScreen + IsTransitioningWorldMap + OnDisconnectedAt giu Cooldown + AuthStallTimeout
+            var fakeGameScr = (GameScr)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(GameScr));
+            var fakeLoginScr = (LoginScr)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(LoginScr));
+            var fakeServerScr = (ServerListScreen)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(ServerListScreen));
+            var fakeTransportScr = (TransportScr)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(TransportScr));
+            var fakeSplashScr = (SplashScr)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SplashScr));
+            var fakeCreateCharScr = (CreateCharScr)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(CreateCharScr));
+            bool resetPredOk = SessionGuard.NeedsResetToLoginScreen(fakeGameScr)
+                && SessionGuard.NeedsResetToLoginScreen(fakeTransportScr)
+                && !SessionGuard.NeedsResetToLoginScreen(fakeLoginScr)
+                && !SessionGuard.NeedsResetToLoginScreen(fakeServerScr)
+                && !SessionGuard.NeedsResetToLoginScreen(fakeSplashScr)
+                && !SessionGuard.NeedsResetToLoginScreen(fakeCreateCharScr);
+            var prevGameInst = GameScr.instance;
+            var prevCurScr = GameCanvas.currentScreen;
+            var prevSrvScr = GameCanvas.serverScreen;
+            bool transOk = false;
+            bool recoveredFromGameScr = false;
+            bool preserveCooldownOk = false;
+            bool authStallOk = SessionGuard.ShouldAbortStalledAuth(SessionPhase.Authenticating, 1000L, 17000L)
+                && !SessionGuard.ShouldAbortStalledAuth(SessionPhase.Authenticating, 1000L, 10000L);
+            try
+            {
+                GameScr.instance = fakeGameScr;
+                transOk = SessionGuard.IsTransitioningWorldMap(fakeGameScr, true, isLoadingMap: true, isConnected: true)
+                    && !SessionGuard.IsTransitioningWorldMap(fakeGameScr, true, isLoadingMap: true, isConnected: false)
+                    && SessionGuard.IsTransitioningWorldMap(fakeTransportScr, true, isLoadingMap: false, isConnected: true);
+
+                // Tái hiện đúng trạng thái khách: đang kẹt ở GameScr + offline -> DriveLoginStep phải kéo về ServerListScreen!
+                ModConfig.ResetForTest();
+                ModConfig.ManagedMode = true;
+                ModConfig.Username = "acc_relog";
+                ModConfig.Password = "pass_relog";
+                ActionGate.ResetDefaults();
+                GameCanvas.serverScreen = fakeServerScr;
+                GameCanvas.currentScreen = fakeGameScr;
+                Controller.isLoadingData = true;
+                sg.ResetForTest();
+                sg.DriveLoginStep(50000L);
+                recoveredFromGameScr = GameCanvas.currentScreen == fakeServerScr && !Controller.isLoadingData;
+
+                // OnDisconnectedAt không được ghi đè Cooldown 30s còn hiệu lực bằng backoff ngắn 2s
+                sg.ResetForTest();
+                sg.HandleNotice("Vui lòng đợi 30 giây để đăng nhập lại", 10000L);
+                long cdUntil = sg.NextActionAtMs;
+                sg.OnDisconnectedAt(true, 12000L);
+                preserveCooldownOk = sg.Phase == SessionPhase.Cooldown && sg.NextActionAtMs == cdUntil;
+                sg.ResetForTest();
+            }
+            finally
+            {
+                GameScr.instance = prevGameInst;
+                GameCanvas.currentScreen = prevCurScr;
+                GameCanvas.serverScreen = prevSrvScr;
+                Controller.isLoadingData = false;
+                ModConfig.ResetForTest();
+                ActionGate.ResetDefaults();
+            }
+            check("SessionGuard va P0 [Booting/GameScr/offline] retry-ready + giu Cooldown + IsTransitioningWorldMap + AuthStall",
+                resetPredOk && transOk && recoveredFromGameScr && preserveCooldownOk && authStallOk);
         }
     }
 }
