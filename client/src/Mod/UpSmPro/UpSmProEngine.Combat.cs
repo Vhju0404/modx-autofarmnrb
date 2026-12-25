@@ -86,12 +86,13 @@ namespace Mod.UpSmPro
             int pickRx = isFly ? System.Math.Min(rx, 32) : basePickRx;
             int pickRy = isFly ? effRy : basePickRy;
 
-            bool forceSnapCenter = (tdltBlink || !tdltStandStillCfg)
+            bool needFlyResync = UpSmProCombatHelper.ShouldResyncFlyingOnMiss(isFly, sameMob, sameMobMissCount);
+            bool forceSnapCenter = (tdltBlink || !tdltStandStillCfg || needFlyResync)
                 && sameMob
                 && sameMobMissCount >= 1
                 && (isFly || System.Math.Abs(me.cx - liveX) > 24 || System.Math.Abs(me.cy - liveY) > 24);
             bool releaseStandStill = tdltStandStillCfg
-                && ((isFly && (adx > rx || ady > effRy)) || (sameMob && sameMobMissCount >= MaxSameMobMisses));
+                && ((isFly && (adx > rx || ady > effRy)) || needFlyResync);
             bool tdltStandStill = tdltStandStillCfg && !releaseStandStill;
 
             if (sameMob && sameMobMissCount >= MaxSameMobMisses)

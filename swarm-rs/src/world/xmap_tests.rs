@@ -269,3 +269,67 @@ fn side_portal_ceiling_y24_descends_to_target_before_request_change_map() {
     }
     assert!(fired, "must fire request_change_map once descended to target Y");
 }
+
+#[test]
+fn cui_19_to_68_picks_dong_y_on_kuku_task_and_nappa_when_cold_unlocked() {
+    let graph = MapGraph::nro_default();
+    let world = SharedWorld::load(Path::new("."));
+
+    // Case 1: Acc NV Kuku (tid=23 < 31) -> Cui menu ["Đồng ý", "Từ chối", "Đến chỗ\nKuku\n5 ngọc"]
+    // MUST pick index 0 ("Đồng ý"), NEVER index 1 ("Từ chối") or index 2 (5 ngọc)!
+    let mut st = SessionState::default();
+    st.map_id = 19;
+    st.gender = 2;
+    st.task.task_id = 23;
+    st.map_entered_ms = 1000;
+    st.cx = 1132;
+    st.cy = 360;
+    st.npcs.push(crate::state::NpcState { template_id: 12, x: 1132, y: 360, status: 0 });
+    st.menu = Some(MenuState {
+        npc_id: 12,
+        chat: "Đội quân của Fide đang ở Thung lũng Nappa, ta sẽ đưa ngươi đến đó".into(),
+        options: vec![
+            "Đồng ý".into(),
+            "Từ chối".into(),
+            "Đến chỗ\nKuku\n5 ngọc".into(),
+        ],
+        is_magic_tree: false,
+        use_cmd22: false,
+    });
+    let mut nav = Navigator::default();
+    nav.goto(68, 19);
+    let pkts = nav.tick(&mut st, &graph, &world, 2000);
+    let confirm = pkts.iter().find(|p| p.cmd == 32).expect("must send confirm_menu (cmd 32) to Cui");
+    assert_eq!(confirm.data, vec![0, 12, 0], "NV Kuku must click index 0 ('Đồng ý'), not 1 ('Từ chối')");
+
+    // Case 2: Acc đã mở Cold (tid=32 >= 31) -> Cui menu ["Đến\nHành tinh\nCold", "Đến\nNappa", "Từ chối"]
+    // MUST pick index 1 ("Đến Nappa"), NEVER index 0 ("Cold")!
+    st.task.task_id = 32;
+    st.menu = Some(MenuState {
+        npc_id: 12,
+        chat: "Ngươi muốn đi đâu?".into(),
+        options: vec![
+            "Đến\nHành tinh\nCold".into(),
+            "Đến\nNappa".into(),
+            "Từ chối".into(),
+        ],
+        is_magic_tree: false,
+        use_cmd22: false,
+    });
+    let pkts2 = nav.tick(&mut st, &graph, &world, 2500);
+    let confirm2 = pkts2.iter().find(|p| p.cmd == 32).expect("must send confirm_menu to Cui");
+    assert_eq!(confirm2.data, vec![0, 12, 1], "post-Cold acc must prioritize 'nappa' at index 1");
+
+    // Case 3: Stale menu from another NPC (e.g. Magic Tree npc_id=4) must be discarded, NOT clicked!
+    st.menu = Some(MenuState {
+        npc_id: 4,
+        chat: "Đậu thần".into(),
+        options: vec!["Thu hoạch".into(), "Nâng cấp".into()],
+        is_magic_tree: true,
+        use_cmd22: true,
+    });
+    let pkts3 = nav.tick(&mut st, &graph, &world, 3500);
+    assert!(st.menu.is_none(), "stale wrong-NPC menu must be cleared");
+    assert!(pkts3.iter().all(|p| p.cmd != 22 && p.cmd != 32), "must NEVER confirm stale NPC 4 menu");
+    assert!(pkts3.iter().any(|p| p.cmd == 33 && p.data == vec![0, 12]), "must open target NPC 12 cleanly");
+}

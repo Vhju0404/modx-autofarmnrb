@@ -458,6 +458,39 @@ namespace Mod.UpSmPro
                 && NrbInventory.SummarizeBagItems(new[] { itemWhiteTrash }, 40).Count == 1;
             check("Smart flying combat + Trade v1.0.4 (avoid_zones/sky/2min) + Drop-by-ID id=0 (ke ca luc login)",
                 flyCombatOk && tradeSkyOk && tradeHardeningOk && dropId0Ok);
+
+            // 18. NPC Cui (M19 -> M68 Nappa) NV Kuku ("Đồng ý"/"Từ chối"/"Đến chỗ Kuku 5 ngọc") & post-Cold ("Đến Cold"/"Đến Nappa")
+            var gCui = new Mod.Core.MapGraph(loadDefaultNroMaps: true);
+            var routeKuku = gCui.FindPath(19, 68, 1000L, allowCapsule: false, planet: 2, taskId: 23);
+            var routeLow = gCui.FindPath(19, 68, 1000L, allowCapsule: false, planet: 2, taskId: 19);
+            Mod.Core.RouteEdge? cuiEdge = (routeKuku != null && routeKuku.Count == 1) ? routeKuku[0] : (Mod.Core.RouteEdge?)null;
+            var prevMenu = GameCanvas.menu;
+            int idxKuku = -1, idxCold = -1;
+            try
+            {
+                if (cuiEdge.HasValue)
+                {
+                    var m1 = new Menu { showMenu = true, menuItems = new MyVector() };
+                    m1.menuItems.addElement(new Command("Đồng ý", null, 0, null));
+                    m1.menuItems.addElement(new Command("Từ chối", null, 0, null));
+                    m1.menuItems.addElement(new Command("Đến chỗ\nKuku\n5 ngọc", null, 0, null));
+                    GameCanvas.menu = m1;
+                    idxKuku = Mod.Core.GameOps.FindMenuIndexContains(cuiEdge.Value.MenuHints);
+
+                    var m2 = new Menu { showMenu = true, menuItems = new MyVector() };
+                    m2.menuItems.addElement(new Command("Đến\nHành tinh\nCold", null, 0, null));
+                    m2.menuItems.addElement(new Command("Đến\nNappa", null, 0, null));
+                    m2.menuItems.addElement(new Command("Từ chối", null, 0, null));
+                    GameCanvas.menu = m2;
+                    idxCold = Mod.Core.GameOps.FindMenuIndexContains(cuiEdge.Value.MenuHints);
+                }
+            }
+            finally { GameCanvas.menu = prevMenu; }
+            check("NPC Cui M19->M68 NV Kuku chon index 0 ('Dong y', ko bam Tu choi/5 ngoc) & post-Cold chon index 1 ('Nappa') + flying resync 1-miss",
+                cuiEdge.HasValue && routeLow == null && cuiEdge.Value.FallbackMenuIndex == -1 && idxKuku == 0 && idxCold == 1
+                && UpSmProCombatHelper.ShouldResyncFlyingOnMiss(true, true, 1)
+                && !UpSmProCombatHelper.ShouldResyncFlyingOnMiss(false, true, 1)
+                && !UpSmProCombatHelper.ShouldResyncFlyingOnMiss(true, true, 0));
         }
     }
 }

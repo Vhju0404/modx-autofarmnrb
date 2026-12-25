@@ -1,6 +1,11 @@
-# MOD X · H TEAM — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.4
+# MOD X · H TEAM — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.5
 
 Tool chuyên dụng farm **Túi Ngọc Rồng Sao Băng / Bộ Ngọc Rồng Băng (tối đa 2 túi/ngày/acc)** trên nền farm siêu tốc & tự động gom toàn bộ túi về **1 Acc Nhận** cùng Server. 100% Clean-Room, mã nguồn mở, 0% Keylog.
+
+## Điểm mới v1.0.5
+- **Vá triệt để kẹt NPC Cui (Map 19 → Map 68 Thung lũng Nappa) cho acc NV Kuku / chưa mở Cold (`Rust & C# 1-1`):** Ưu tiên khớp `"nappa"` trước (acc đã mở Cold) rồi tới `"dongy"` / `"agree"` / `"yes"` (acc NV Kuku / MĐĐ / Rambo / Fide / Xên hiện `["Đồng ý", "Từ chối", "Đến chỗ Kuku 5 ngọc"]`), hạ `fallback = -1` (cấm bấm nhầm `"Từ chối"` hay tốn 5 ngọc) và mở `min_task_id = 20`.
+- **Tăng chuẩn xác quái bay ở chế độ `TĐLT Đứng im` (`Rust & C# 1-1`):** Riêng quái bay (như `Ốc mượn hồn` tại M68), hễ trượt 1 đòn là tự nhả đứng im + bám `±20px` vào tọa độ sống `(live_x, live_y)` ngay (quái đất vẫn đứng im 100%, không còn ăn 3 miss + bơm cooldown + blacklist 10s).
+- **Khóa chống bấm nhầm menu NPC cũ trên Xmap Rust:** Tự dọn `st.menu` còn sót từ NPC khác (Cây đậu / Rương / Santa) trước khi mở đúng NPC của bước Xmap hiện tại.
 
 ## Điểm mới v1.0.4
 - **Vá Nóng P0 An Toàn Hành Trang (Chặn Tuyệt Đối Bán Nhầm Trang Bị):** Tắt mặc định `Tự bán rác trắng` (`auto_sell_trash = false`, tự động tắt khi nâng cấp từ bản cũ `v1.0.0–v1.0.3` mà vẫn giữ nguyên lựa chọn nếu người dùng tự bật lại ở `v1.0.4`).

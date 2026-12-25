@@ -305,8 +305,12 @@ namespace Mod.Core
             RegisterEdge(new RouteEdge(126, 19, EdgeKind.NpcMenu, 25, npcId: 53, menuHints: new[] { "vegeta", "xayda", "ve" }, fallbackMenuIndex: 0));
 
             // 5. Nappa / Fide (68..83, 63..67) & Yardart (131..133)
-            RegisterEdge(new RouteEdge(19, 68, EdgeKind.NpcMenu, 35, npcId: 12, menuHints: new[] { "nappa" }, fallbackMenuIndex: 1, minTaskId: 22));
-            RegisterEdge(new RouteEdge(68, 19, EdgeKind.NpcMenu, 35, npcId: 12, menuHints: new[] { "vegeta", "xayda", "ve" }, fallbackMenuIndex: 0));
+            // Cui (NPC 12 tại M19): acc chưa mở Cold (NV Kuku/MĐĐ/Rambo/Fide/Xên) hiện ["Đồng ý", "Từ chối", "Đến chỗ Kuku 5 ngọc"]
+            // (không có chữ "Nappa") -> ưu tiên "nappa" (acc đã mở Cold), kế tiếp "dongy", fallback -1 tránh bấm nhầm "Từ chối"/"Cold".
+            RegisterEdge(new RouteEdge(19, 68, EdgeKind.NpcMenu, 35, npcId: 12,
+                menuHints: new[] { "nappa", "dongy", "agree", "yes" }, fallbackMenuIndex: -1, minTaskId: 20));
+            RegisterEdge(new RouteEdge(68, 19, EdgeKind.NpcMenu, 35, npcId: 12,
+                menuHints: new[] { "vegeta", "xayda", "ve", "dongy", "agree", "yes" }, fallbackMenuIndex: 0));
             RegisterChain(new[] { 68, 69, 70, 71, 72, 64, 65, 63, 66, 67, 73, 74, 75, 76, 77, 81, 82, 83, 79, 80 });
             RegisterEdge(new RouteEdge(80, 131, EdgeKind.NpcMenu, 25, npcId: 60, menuHints: new[] { "yardart", "hanh" }, fallbackMenuIndex: 0));
             RegisterEdge(new RouteEdge(131, 80, EdgeKind.NpcMenu, 25, npcId: 60, menuHints: new[] { "ve", "nappa" }, fallbackMenuIndex: 1));

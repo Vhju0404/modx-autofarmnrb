@@ -2,8 +2,8 @@
 setlocal
 cd /d "%~dp0"
 
-set "STAGE=%TEMP%\ModX_HTeam_AutoFarmNRB_v104_Stage"
-set "ZIP=release\ModX_HTeam_AutoFarmNRB_v104_Public.zip"
+set "STAGE=%TEMP%\ModX_HTeam_AutoFarmNRB_v105_Stage"
+set "ZIP=release\ModX_HTeam_AutoFarmNRB_v105_Public.zip"
 if not exist "release" mkdir "release" >nul 2>&1
 
 if exist "%STAGE%" rmdir /s /q "%STAGE%"

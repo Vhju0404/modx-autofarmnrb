@@ -1,4 +1,9 @@
-# HƯỚNG DẪN SỬ DỤNG — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.4
+# HƯỚNG DẪN SỬ DỤNG — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.5
+
+## Điểm mới v1.0.5
+- **Hết kẹt NPC Cui ở Thành phố Vegeta (M19 → M68 Nappa)** cho acc đang làm NV Kuku / Mập Đầu Đinh / Rambo / Fide / Xên (chưa mở Hành tinh Cold): tự chọn đúng **`Đồng ý`** (0 tốn ngọc, không bấm nhầm `Từ chối` hay nút 5 ngọc).
+- **Đánh quái bay chuẩn xác ở `TĐLT Đứng im`:** hễ quái bay lệch vị trí hụt 1 phát là tự bám ngay tọa độ sống `±20px`, không ăn chuỗi 3 miss.
+- **Khóa menu NPC trên Xmap:** chống bấm nhầm vào menu cũ còn sót từ Cây đậu / Rương / Santa.
 
 ## 1. Chuẩn bị nhanh
 - Giải nén toàn bộ file `.zip` ra một thư mục riêng (ví dụ `C:\ModX_AutoFarmNRB\`), giữ nguyên thư mục `game\`.

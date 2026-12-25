@@ -57,6 +57,11 @@ pub fn compute_combat_stand_y(target_y: i16, floor_y: i16, is_fly: bool) -> i16 
     }
 }
 
+/// Riêng quái bay khi đang TĐLT Đứng im: hễ hụt 1 phát là nhả đứng im + bám lại tọa độ sống ngay (tránh ăn 3 miss + blacklist 10s).
+pub fn should_resync_flying_on_miss(is_fly: bool, same_mob: bool, miss_count: u8) -> bool {
+    is_fly && same_mob && miss_count >= 1
+}
+
 /// Nhích ±4px mỗi 2.5s khi lơ lửng trên không để server TeaMobi không bắn RESET_POINT kéo tụt xuống đất.
 pub fn should_hover_keep_nudge(
     airborne: bool,
@@ -221,13 +226,13 @@ impl BotFsm {
         let pick_rx = if is_fly { rx.min(32) } else { base_pick_rx };
         let pick_ry = if is_fly { eff_ry } else { base_pick_ry };
 
-        let force_snap_center = (tdlt_blink || !tdlt_stand_still_cfg)
+        let need_fly_resync = should_resync_flying_on_miss(is_fly, same_mob, self.same_mob_miss_count);
+        let force_snap_center = (tdlt_blink || !tdlt_stand_still_cfg || need_fly_resync)
             && same_mob
             && self.same_mob_miss_count >= 1
             && (is_fly || (st.cx - live_x).abs() > 24 || (st.cy - live_y).abs() > 24);
         let release_stand_still = tdlt_stand_still_cfg
-            && ((is_fly && (dist_anchor_x > rx || dist_anchor_y > eff_ry))
-                || (same_mob && self.same_mob_miss_count >= MAX_SAME_MOB_MISSES));
+            && ((is_fly && (dist_anchor_x > rx || dist_anchor_y > eff_ry)) || need_fly_resync);
         let tdlt_stand_still = tdlt_stand_still_cfg && !release_stand_still;
 
         if same_mob && self.same_mob_miss_count >= MAX_SAME_MOB_MISSES {
@@ -356,5 +361,8 @@ mod tests {
         assert_eq!(compute_flying_stand_x(300, 280, 1200, true), 260);
         assert!(!should_hover_keep_nudge(true, 100, 200, 100, 200, 1000, 3000));
         assert!(should_hover_keep_nudge(true, 100, 200, 100, 200, 1000, 3600));
+        assert!(should_resync_flying_on_miss(true, true, 1));
+        assert!(!should_resync_flying_on_miss(false, true, 1));
+        assert!(!should_resync_flying_on_miss(true, true, 0));
     }
 }

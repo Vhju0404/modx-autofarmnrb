@@ -572,6 +572,9 @@ namespace Mod.UpSmPro
             return cfg.PickAll;
         }
 
+        public static bool ShouldResyncFlyingOnMiss(bool isFly, bool sameMob, int missCount)
+            => isFly && sameMob && missCount >= 1;
+
         public static int GetItemStarCount(Item item)
         {
             if (item?.itemOption == null) return 0;
