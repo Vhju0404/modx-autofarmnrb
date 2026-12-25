@@ -171,6 +171,7 @@ pub fn parse_load_info_map(
 
     st.is_loading_map = false;
     st.reset_point_count = 0;
+    st.recent_reset_point_count = 0;
     st.last_reset_point_ms = 0;
     st.map_entered_ms = now_ms;
     if matches!(st.map_id, 21..=23) && st.hp > 0 {

@@ -329,6 +329,12 @@ func (m *Manager) handleEvent(accountID string, e socket.EventPayload) {
 
 	case "server_maintenance":
 		m.RecordServerMaintenance(accountID, e.Message)
+	case "captcha_result":
+		msg := strings.ToLower(strings.TrimSpace(e.Message))
+		if msg == "ok" || msg == "wrong" {
+			m.reportCaptchaOutcome(accountID, msg == "ok")
+		}
+		return
 
 	case "stuck", "error":
 		m.mu.Lock()
@@ -343,6 +349,7 @@ func (m *Manager) handleEvent(accountID string, e socket.EventPayload) {
 
 func (m *Manager) handleDisconnect(accountID string) {
 	m.ClearPendingCaptcha(accountID)
+	m.clearCaptchaFeedback(accountID)
 	m.noteAccountDisconnectedForMaint(accountID)
 	m.mu.Lock()
 	if rt, ok := m.runtimes[accountID]; ok {

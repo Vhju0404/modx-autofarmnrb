@@ -77,6 +77,7 @@ pub struct TrainProfile {
     pub min_keep_stars: i32,
     pub pick_all: bool,
     pub pick_item_ids: Vec<i16>,
+    pub ignore_pick_item_ids: Vec<i16>,
     pub auto_store_house: bool,
     pub auto_sell_trash: bool,
     pub auto_drop_items: bool,
@@ -131,7 +132,7 @@ impl Default for TrainProfile {
             avoid_farm_zones: Vec::new(),
 
             train_mode: "tdlt".into(),
-            tele_to_mob_tdlt: true,
+            tele_to_mob_tdlt: false,
             fast_attack_no_anim: true,
             attack_pace_mode: "auto".into(),
             attack_skill_mode: "melee_only".into(),
@@ -176,6 +177,7 @@ impl Default for TrainProfile {
             min_keep_stars: 3,
             pick_all: false,
             pick_item_ids: vec![77, 190, 457, 861],
+            ignore_pick_item_ids: Vec::new(),
             auto_store_house: true,
             auto_sell_trash: false,
             auto_drop_items: false,
@@ -366,13 +368,21 @@ impl TrainProfile {
         set_i32(s, "min_keep_stars", &mut self.min_keep_stars);
         set_bool(s, "pick_all", &mut self.pick_all);
         if let Some(arr) = s.get("pick_item_ids").and_then(|v| v.as_array()) {
-            self.pick_item_ids = arr.iter().filter_map(|v| v.as_i64()).map(|v| v as i16).collect();
+            self.pick_item_ids = arr.iter().filter_map(|v| v.as_i64()).filter(|&v| (0..=9999).contains(&v)).map(|v| v as i16).collect();
+        }
+        if let Some(arr) = s.get("ignore_pick_item_ids").and_then(|v| v.as_array()) {
+            self.ignore_pick_item_ids = arr
+                .iter()
+                .filter_map(|v| v.as_i64())
+                .filter(|&v| (0..=9999).contains(&v))
+                .map(|v| v as i16)
+                .collect();
         }
         set_bool(s, "auto_store_house", &mut self.auto_store_house);
         set_bool(s, "auto_sell_trash", &mut self.auto_sell_trash);
         set_bool(s, "auto_drop_items", &mut self.auto_drop_items);
         if let Some(arr) = s.get("drop_item_ids").and_then(|v| v.as_array()) {
-            self.drop_item_ids = arr.iter().filter_map(|v| v.as_i64()).filter(|&v| (1..=9999).contains(&v)).map(|v| v as i16).collect();
+            self.drop_item_ids = arr.iter().filter_map(|v| v.as_i64()).filter(|&v| (0..=9999).contains(&v)).map(|v| v as i16).collect();
         }
         set_bool(s, "auto_use_items", &mut self.auto_use_items);
         if let Some(arr) = s.get("use_item_ids").and_then(|v| v.as_array()) {

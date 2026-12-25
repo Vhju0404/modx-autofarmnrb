@@ -14,9 +14,16 @@ namespace Mod.UpSmPro
     {
         public const int OptUseMinutes = 1;
         public const int OptEffectMinutes = 9;
+        public const int OptPowerBillion = 21;
+        public const int OptNonTradable = 30;
+        public const int OptLvItem = 72;
+        public const int OptStarSlot = 102;
+        public const int OptMaxStarSlot = 107;
         public const long UndroppableBlacklistMs = 300_000L; // 5 phút
+        public const long UnsellableBlacklistMs = 300_000L;  // 5 phút
         public const long DropConfirmTimeoutMs = 1_800L;
         public const long DropPostConfirmVerifyMs = 1_800L;
+        public const long SellConfirmTimeoutMs = 2_500L;
 
         private int tdltUseFailSlot = -1;
         private int tdltUseFailCount;
@@ -28,6 +35,15 @@ namespace Mod.UpSmPro
         private int pendingDropQty;
         private bool pendingDropConfirmed;
         private readonly Dictionary<long, long> undroppableUntilMs = new Dictionary<long, long>();
+
+        private int pendingSellSlot = -1;
+        private int pendingSellTemplateId = -1;
+        private int pendingSellQty;
+        private long pendingSellSentAtMs;
+        private bool pendingSellConfirmed;
+        private readonly Dictionary<long, long> unsellableUntilMs = new Dictionary<long, long>();
+        private bool baselineCaptured;
+        private readonly Dictionary<string, int> baselineEquipCounts = new Dictionary<string, int>();
 
         private static long DropBlacklistKey(int slotIdx, int templateId)
             => ((long)slotIdx << 32) | (uint)templateId;
@@ -126,6 +142,144 @@ namespace Mod.UpSmPro
             ResetPendingDrop();
         }
 
+        public void ClearUnsellableBlacklist()
+        {
+            unsellableUntilMs.Clear();
+            ResetPendingSell();
+        }
+
+        public void ResetLoginBaseline()
+        {
+            baselineCaptured = false;
+            baselineEquipCounts.Clear();
+        }
+
+        public void RearmLoginBaseline()
+        {
+            baselineCaptured = false;
+            ResetPendingSell();
+            ResetPendingDrop();
+        }
+
+        public static string BuildEquipFingerprint(Item it)
+        {
+            if (it?.template == null) return "";
+            var opts = new List<(int id, int param)>();
+            if (it.itemOption != null)
+            {
+                for (int i = 0; i < it.itemOption.Length; i++)
+                {
+                    ItemOption o = it.itemOption[i];
+                    if (o?.optionTemplate != null)
+                        opts.Add((o.optionTemplate.id, o.param));
+                }
+            }
+            opts.Sort((a, b) => a.id != b.id ? a.id.CompareTo(b.id) : a.param.CompareTo(b.param));
+            var sb = new System.Text.StringBuilder(32);
+            sb.Append(it.template.id).Append(':');
+            for (int i = 0; i < opts.Count; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append(opts[i].id).Append('=').Append(opts[i].param);
+            }
+            return sb.ToString();
+        }
+
+        public void EnsureLoginBagBaseline(Char me)
+        {
+            Item[] bag = me?.arrItemBag;
+            if (baselineCaptured || bag == null || bag.Length == 0) return;
+            var cur = new Dictionary<string, int>();
+            for (int i = 0; i < bag.Length; i++)
+            {
+                Item it = bag[i];
+                if (it?.template == null || it.quantity <= 0) continue;
+                int t = it.template.type;
+                if (t < 0 || t > 4) continue;
+                string fp = BuildEquipFingerprint(it);
+                cur[fp] = cur.TryGetValue(fp, out int c) ? c + 1 : 1;
+            }
+            foreach (var kv in cur)
+            {
+                if (!baselineEquipCounts.TryGetValue(kv.Key, out int prev) || kv.Value > prev)
+                    baselineEquipCounts[kv.Key] = kv.Value;
+            }
+            baselineCaptured = true;
+        }
+
+        private void ResetPendingSell()
+        {
+            pendingSellSlot = -1;
+            pendingSellTemplateId = -1;
+            pendingSellQty = 0;
+            pendingSellSentAtMs = 0;
+            pendingSellConfirmed = false;
+        }
+
+        public bool IsUnsellableBlacklisted(int slotIdx, int templateId, long nowMs)
+        {
+            long key = DropBlacklistKey(slotIdx, templateId);
+            if (!unsellableUntilMs.TryGetValue(key, out long until)) return false;
+            if (nowMs >= until)
+            {
+                unsellableUntilMs.Remove(key);
+                return false;
+            }
+            return true;
+        }
+
+        public void BlacklistUnsellable(int slotIdx, int templateId, long nowMs)
+        {
+            if (slotIdx < 0 || templateId < 0) return;
+            unsellableUntilMs[DropBlacklistKey(slotIdx, templateId)] = nowMs + UnsellableBlacklistMs;
+        }
+
+        public static bool IsSellRejectedMessage(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            string c = ModConfig.Fold(text).Replace(" ", "");
+            return c.Contains("khongtheban", StringComparison.Ordinal)
+                || c.Contains("khongbanduoc", StringComparison.Ordinal)
+                || c.Contains("khongthebanlai", StringComparison.Ordinal)
+                || c.Contains("khongban", StringComparison.Ordinal)
+                || c.Contains("cannotsell", StringComparison.Ordinal);
+        }
+
+        public static bool IsWhiteTrashOptionId(int optId)
+            => optId == 0 || optId == 6 || optId == 7 || optId == 14
+                || optId == 22 || optId == 23 || optId == 27 || optId == 28
+                || optId == 47 || optId == 73 || optId == OptMaxStarSlot;
+
+        public static bool IsProtectedEquipmentTemplate(ItemTemplate tpl)
+        {
+            if (tpl == null) return true;
+            if (tpl.type < 0 || tpl.type > 4) return false;
+            if (tpl.id >= 500 || tpl.level >= 13 || tpl.strRequire >= 1_000_000_000) return true;
+            string c = string.IsNullOrWhiteSpace(tpl.name) ? "" : ModConfig.Fold(tpl.name).Replace(" ", "");
+            return c.Contains("than", StringComparison.Ordinal)
+                || c.Contains("huydiet", StringComparison.Ordinal)
+                || c.Contains("thiensu", StringComparison.Ordinal)
+                || c.Contains("dibien", StringComparison.Ordinal);
+        }
+
+        public static bool HasValuableEquipmentOption(Item it)
+        {
+            if (it?.itemOption == null) return false;
+            for (int i = 0; i < it.itemOption.Length; i++)
+            {
+                ItemOption o = it.itemOption[i];
+                if (o?.optionTemplate == null) continue;
+                int oid = o.optionTemplate.id;
+                if (oid == OptPowerBillion || oid == OptNonTradable
+                    || (oid >= 34 && oid <= 36) || oid == 41 || oid == 86 || oid == 87
+                    || oid == 154 || oid == 208 || (oid >= 210 && oid <= 219))
+                    return true;
+                if ((oid == OptLvItem || oid == OptStarSlot || oid == 228) && o.param > 0)
+                    return true;
+            }
+            return false;
+        }
+
         private void ResetPendingDrop()
         {
             pendingDropSlot = -1;
@@ -149,7 +303,7 @@ namespace Mod.UpSmPro
 
         public void BlacklistUndroppable(int slotIdx, int templateId, long nowMs)
         {
-            if (slotIdx < 0 || templateId <= 0) return;
+            if (slotIdx < 0 || templateId < 0) return;
             undroppableUntilMs[DropBlacklistKey(slotIdx, templateId)] = nowMs + UndroppableBlacklistMs;
         }
 
@@ -286,7 +440,11 @@ namespace Mod.UpSmPro
             int type = it.template.type;
             if (IsProtectedDropItem(tplId, type) || NrbInventory.IsNrbProtectedId(tplId, cfg.NrbPouchItemIds)) return false;
             if (GameOps.IsSkhItem(it)) return false;
-            if (type >= 0 && type <= 4 && UpSmProCombatHelper.GetItemStarCount(it) >= cfg.MinKeepStars) return false;
+            if (type >= 0 && type <= 4
+                && (IsProtectedEquipmentTemplate(it.template)
+                    || HasValuableEquipmentOption(it)
+                    || (cfg.MinKeepStars > 0 && UpSmProCombatHelper.GetItemStarCount(it) >= cfg.MinKeepStars)))
+                return false;
             return true;
         }
 
@@ -301,20 +459,63 @@ namespace Mod.UpSmPro
             return -1;
         }
 
+        /// <summary>SSOT 1-1 với Rust is_slot_safe_trash_to_sell: fail-closed, chỉ cho bán đồ trắng rớt quái +0 không SKH/Thần/HD/TS.</summary>
+        public static bool IsItemSafeTrashToSell(Item it, UpSmProConfig cfg)
+        {
+            if (it?.template == null || it.quantity <= 0 || cfg == null) return false;
+            int tplId = it.template.id;
+            int type = it.template.type;
+            if (NrbInventory.IsNrbProtectedId(tplId, cfg.NrbPouchItemIds)) return false;
+            if (type < 0 || type > 4) return false;
+            if (IsProtectedDropItem(tplId, type)
+                || IsProtectedEquipmentTemplate(it.template)
+                || GameOps.IsSkhItem(it)
+                || HasValuableEquipmentOption(it)
+                || UpSmProCombatHelper.GetItemStarCount(it) >= cfg.MinKeepStars)
+                return false;
+            if (it.itemOption == null || it.itemOption.Length == 0) return false;
+            for (int i = 0; i < it.itemOption.Length; i++)
+            {
+                ItemOption o = it.itemOption[i];
+                if (o?.optionTemplate == null) return false;
+                int oid = o.optionTemplate.id;
+                if (!IsWhiteTrashOptionId(oid)) return false;
+                if (oid == OptMaxStarSlot && o.param >= cfg.MinKeepStars) return false;
+            }
+            return true;
+        }
+
+        public int FindNextTrashBagIndex(Char me, UpSmProConfig cfg, long nowMs)
+        {
+            Item[] bag = me?.arrItemBag;
+            if (bag == null || !baselineCaptured) return -1;
+            var remBaseline = new Dictionary<string, int>(baselineEquipCounts);
+            for (int i = 0; i < bag.Length; i++)
+            {
+                Item it = bag[i];
+                if (it?.template != null && it.quantity > 0 && it.template.type >= 0 && it.template.type <= 4)
+                {
+                    string fp = BuildEquipFingerprint(it);
+                    if (remBaseline.TryGetValue(fp, out int rem) && rem > 0)
+                    {
+                        remBaseline[fp] = rem - 1;
+                        continue;
+                    }
+                }
+                if (!IsItemSafeTrashToSell(it, cfg)) continue;
+                if (IsUnsellableBlacklisted(i, it.template.id, nowMs)) continue;
+                return i;
+            }
+            return -1;
+        }
+
         public static int FindTrashBagIndex(Char me, UpSmProConfig cfg)
         {
             Item[] bag = me?.arrItemBag;
             if (bag == null) return -1;
             for (int i = 0; i < bag.Length; i++)
             {
-                Item it = bag[i];
-                if (it?.template == null) continue;
-                if (NrbInventory.IsNrbProtectedId(it.template.id, cfg.NrbPouchItemIds)) continue;
-                int type = it.template.type;
-                if (type < 0 || type > 4) continue;
-                if (GameOps.IsSkhItem(it)) continue;
-                if (UpSmProCombatHelper.GetItemStarCount(it) >= cfg.MinKeepStars) continue;
-                return i;
+                if (IsItemSafeTrashToSell(bag[i], cfg)) return i;
             }
             return -1;
         }

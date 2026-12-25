@@ -13,9 +13,16 @@ use crate::world::shared::SharedWorld;
 
 pub const OPT_USE_MINUTES: i16 = 1;
 pub const OPT_EFFECT_MINUTES: i16 = 9;
+pub const OPT_POWER_BILLION: i16 = 21;
+pub const OPT_NON_TRADABLE: i16 = 30;
+pub const OPT_LVITEM: i16 = 72;
+pub const OPT_STARSLOT: i16 = 102;
+pub const OPT_MAXSTARSLOT: i16 = 107;
 pub const UNDROPPABLE_BLACKLIST_MS: i64 = 300_000;
+pub const UNSELLABLE_BLACKLIST_MS: i64 = 300_000;
 pub const DROP_CONFIRM_TIMEOUT_MS: i64 = 1_800;
 pub const DROP_POST_CONFIRM_VERIFY_MS: i64 = 1_800;
+pub const SELL_CONFIRM_TIMEOUT_MS: i64 = 2_500;
 
 /// Trả về số phút còn lại theo option thật (OPT 1 / OPT 9).
 /// Nếu không có option thời gian nào -> trả None (không rõ phút, dựa vào trạng thái kích hoạt).
@@ -100,6 +107,61 @@ pub fn is_drop_rejected_msg(text: &str) -> bool {
         || c.contains("cannotdrop")
 }
 
+pub fn is_sell_rejected_msg(text: &str) -> bool {
+    let c = compact_text(text);
+    c.contains("khongtheban")
+        || c.contains("khongbanduoc")
+        || c.contains("khongthebanlai")
+        || c.contains("khongban")
+        || c.contains("cannotsell")
+}
+
+/// Tập option trắng cơ bản duy nhất được phép xuất hiện trên trang bị rác (type 0..=4) rớt từ quái.
+/// Mọi option khác (21 SM tỉ, 30 khóa, 34..36 Ấn, 41 thưởng, 50/77/103 %, 72 cấp +, 86/87 ký gửi,
+/// 93/252 HSD, 102 sao đã ép, SKH 127..144/233..254, 154 ko bán lại, 208 chuyển hóa, 210..228...) đều tự động khóa bảo vệ!
+pub fn is_white_trash_option_id(opt_id: i16) -> bool {
+    matches!(opt_id, 0 | 6 | 7 | 14 | 22 | 23 | 27 | 28 | 47 | 73 | 107)
+}
+
+/// Bảo vệ tuyệt đối trang bị cấp cao / sự kiện: Thần Linh (555..567 lv13), Hủy Diệt (650..662 lv14),
+/// Quần đi biển (691..693), Thiên Sứ (1048..1062 lv15), và mọi trang bị mới ID >= 500 hoặc yêu cầu SM >= 1 tỉ.
+pub fn is_protected_equipment_template(
+    tpl_id: i16,
+    item_type: i8,
+    level: i8,
+    name: &str,
+    str_require: i32,
+) -> bool {
+    if !(0..=4).contains(&item_type) {
+        return false;
+    }
+    if tpl_id >= 500 || level >= 13 || str_require >= 1_000_000_000 {
+        return true;
+    }
+    let c = compact_text(name);
+    c.contains("than") || c.contains("huydiet") || c.contains("thiensu") || c.contains("dibien")
+}
+
+/// Bảo vệ trang bị đã nâng cấp (+1..+8), đã ép sao, bị khóa/ấn/ký gửi/chuyển hóa/chỉ số ẩn (dùng chung cho Drop & Sell).
+pub fn has_valuable_equipment_option(it: &ItemSlot) -> bool {
+    it.options.iter().any(|o| {
+        matches!(
+            o.id,
+            OPT_POWER_BILLION
+                | OPT_NON_TRADABLE
+                | 34..=36
+                | 41
+                | 86
+                | 87
+                | 154
+                | 208
+                | 210..=219
+        ) || (o.id == OPT_LVITEM && o.param > 0)
+            || (o.id == OPT_STARSLOT && o.param > 0)
+            || (o.id == 228 && o.param > 0)
+    })
+}
+
 pub fn is_undroppable_blacklisted(
     map: &mut HashMap<(i8, i16), i64>,
     slot_idx: i8,
@@ -114,6 +176,47 @@ pub fn is_undroppable_blacklisted(
         return true;
     }
     false
+}
+
+/// Tạo dấu vân tay ổn định (template_id + options đã sort) cho 1 món trang bị để bảo vệ Login Baseline Bag Guard.
+pub fn equip_fingerprint(it: &ItemSlot) -> String {
+    let mut opts: Vec<(i16, i32)> = it.options.iter().map(|o| (o.id, o.param)).collect();
+    opts.sort_unstable();
+    let mut fp = format!("{}:", it.template_id);
+    for (idx, (id, param)) in opts.into_iter().enumerate() {
+        if idx > 0 {
+            fp.push(',');
+        }
+        fp.push_str(&format!("{}={}", id, param));
+    }
+    fp
+}
+
+/// Chụp multiset trang bị (type 0..=4) đang có sẵn trong hành trang lúc mới vào game (merge theo max, không bao giờ co nhỏ).
+pub fn capture_equip_baseline_counts(
+    st: &SessionState,
+    world: &Arc<SharedWorld>,
+    dst: &mut HashMap<String, usize>,
+) {
+    let mut cur: HashMap<String, usize> = HashMap::new();
+    for it in st.bag.iter().flatten() {
+        if it.quantity <= 0 {
+            continue;
+        }
+        let Some(meta) = world.item_meta(it.template_id) else {
+            continue;
+        };
+        if !(0..=4).contains(&meta.item_type) {
+            continue;
+        }
+        *cur.entry(equip_fingerprint(it)).or_insert(0) += 1;
+    }
+    for (fp, cnt) in cur {
+        let e = dst.entry(fp).or_insert(0);
+        if cnt > *e {
+            *e = cnt;
+        }
+    }
 }
 
 pub fn find_next_droppable_slot(
@@ -249,14 +352,21 @@ pub fn is_slot_allowed_to_drop(st: &SessionState, slot_idx: i8, p: &TrainProfile
     if it.quantity <= 0 || !p.drop_item_ids.contains(&it.template_id) {
         return false;
     }
-    let t = world.item_type(it.template_id);
+    let Some(meta) = world.item_meta(it.template_id) else {
+        return false;
+    };
+    let t = meta.item_type;
     if is_protected_drop_item(it.template_id, t)
         || crate::bot::nrb_inventory::is_nrb_protected_id(it.template_id, &p.nrb_pouch_item_ids)
         || is_skh_slot(it)
     {
         return false;
     }
-    if (0..=4).contains(&t) && item_star_count(it) >= p.min_keep_stars {
+    if (0..=4).contains(&t)
+        && (is_protected_equipment_template(it.template_id, t, meta.level, &meta.name, meta.str_require)
+            || has_valuable_equipment_option(it)
+            || (p.min_keep_stars > 0 && item_star_count(it) >= p.min_keep_stars))
+    {
         return false;
     }
     true
@@ -271,21 +381,82 @@ pub fn find_droppable_slot(st: &SessionState, p: &TrainProfile, world: &Arc<Shar
     None
 }
 
-pub fn find_trash_slot(st: &SessionState, p: &TrainProfile, world: &Arc<SharedWorld>) -> Option<i8> {
+/// SSOT duy nhất cho bán rác Santa (fail-closed):
+/// CHỈ cho bán trang bị trắng rớt quái cấp thường (type 0..=4, id < 500, level <= 12, không Thần/HD/TS,
+/// không SKH, không +cấp opt 72, không sao đã ép opt 102, dưới min_keep_stars, và 100% option thuộc tập trắng cơ bản).
+pub fn is_slot_safe_trash_to_sell(it: &ItemSlot, p: &TrainProfile, world: &Arc<SharedWorld>) -> bool {
+    if it.quantity <= 0
+        || crate::bot::nrb_inventory::is_nrb_protected_id(it.template_id, &p.nrb_pouch_item_ids)
+    {
+        return false;
+    }
+    let Some(meta) = world.item_meta(it.template_id) else {
+        return false;
+    };
+    let t = meta.item_type;
+    if !(0..=4).contains(&t) {
+        return false;
+    }
+    if is_protected_drop_item(it.template_id, t)
+        || is_protected_equipment_template(it.template_id, t, meta.level, &meta.name, meta.str_require)
+        || is_skh_slot(it)
+        || has_valuable_equipment_option(it)
+        || item_star_count(it) >= p.min_keep_stars
+    {
+        return false;
+    }
+    if it.options.is_empty() {
+        return false;
+    }
+    it.options
+        .iter()
+        .all(|o| is_white_trash_option_id(o.id) && (o.id != OPT_MAXSTARSLOT || o.param < p.min_keep_stars))
+}
+
+pub fn find_next_trash_slot(
+    st: &SessionState,
+    p: &TrainProfile,
+    world: &Arc<SharedWorld>,
+    unsellable: &mut HashMap<(i8, i16), i64>,
+    baseline_captured: bool,
+    baseline_equips: &HashMap<String, usize>,
+    now_ms: i64,
+) -> Option<(i8, i16, i32)> {
+    if !baseline_captured {
+        return None;
+    }
+    let mut rem_baseline = baseline_equips.clone();
     for it in st.bag.iter().flatten() {
-        if crate::bot::nrb_inventory::is_nrb_protected_id(it.template_id, &p.nrb_pouch_item_ids) {
+        if it.quantity > 0 {
+            if let Some(meta) = world.item_meta(it.template_id) {
+                if (0..=4).contains(&meta.item_type) {
+                    let fp = equip_fingerprint(it);
+                    if let Some(rem) = rem_baseline.get_mut(&fp) {
+                        if *rem > 0 {
+                            *rem -= 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        if !is_slot_safe_trash_to_sell(it, p, world) {
             continue;
         }
-        let t = world.item_type(it.template_id);
-        if !(0..=4).contains(&t) {
+        if is_undroppable_blacklisted(unsellable, it.index_ui, it.template_id, now_ms) {
             continue;
         }
-        if is_skh_slot(it) || item_star_count(it) >= p.min_keep_stars {
-            continue;
-        }
-        return Some(it.index_ui);
+        return Some((it.index_ui, it.template_id, it.quantity));
     }
     None
+}
+
+pub fn find_trash_slot(st: &SessionState, p: &TrainProfile, world: &Arc<SharedWorld>) -> Option<i8> {
+    st.bag
+        .iter()
+        .flatten()
+        .find(|it| is_slot_safe_trash_to_sell(it, p, world))
+        .map(|it| it.index_ui)
 }
 
 pub fn find_charm_menu_idx(options: &[String], duration: &str) -> Option<usize> {

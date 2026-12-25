@@ -24,6 +24,21 @@ func (h *Hub) OnMeetZoneLocked(accountID string, z socket.MeetZoneLockedPayload,
 		mapID = sess.Session.MeetMapID
 	}
 
+	if sess.FailedZones[z.MeetZoneID] {
+		avoid := sortedFailedZones(sess.FailedZones)
+		return []Effect{{
+			Kind:      EffectSendZoneUpdate,
+			AccountID: accountID,
+			SessionID: sess.Session.SessionID,
+			ZoneUpdate: &TradeZoneUpdateData{
+				SessionID:  sess.Session.SessionID,
+				MeetMapID:  sess.Session.MeetMapID,
+				MeetZoneID: -1,
+				AvoidZones: avoid,
+			},
+		}}
+	}
+
 	if sess.Session.MeetZoneID >= 0 {
 		return []Effect{{
 			Kind:      EffectSendZoneUpdate,
@@ -33,6 +48,7 @@ func (h *Hub) OnMeetZoneLocked(accountID string, z socket.MeetZoneLockedPayload,
 				SessionID:  sess.Session.SessionID,
 				MeetMapID:  sess.Session.MeetMapID,
 				MeetZoneID: sess.Session.MeetZoneID,
+				AvoidZones: sortedFailedZones(sess.FailedZones),
 			},
 		}}
 	}
@@ -51,6 +67,7 @@ func (h *Hub) OnMeetZoneLocked(accountID string, z socket.MeetZoneLockedPayload,
 				SessionID:  sess.Session.SessionID,
 				MeetMapID:  mapID,
 				MeetZoneID: z.MeetZoneID,
+				AvoidZones: sortedFailedZones(sess.FailedZones),
 			},
 		},
 		{
@@ -75,6 +92,9 @@ func (h *Hub) OnMeetZoneFailed(accountID string, f socket.MeetZoneFailedPayload,
 	if f.MeetZoneID >= 0 {
 		sess.FailedZones[f.MeetZoneID] = true
 	}
+	if sess.Session.MeetZoneID >= 0 {
+		sess.FailedZones[sess.Session.MeetZoneID] = true
+	}
 	sess.Session.RetryCount++
 	if sess.Session.RetryCount > 4 {
 		return h.cancelSessionLocked(sess, "failed", "Đổi khu hẹn thất bại quá 4 lần ("+f.Reason+")", true, accounts, settings)
@@ -82,17 +102,22 @@ func (h *Hub) OnMeetZoneFailed(accountID string, f socket.MeetZoneFailedPayload,
 
 	sess.Session.MeetZoneID = -1
 	sess.Session.Stage = "navigating"
+	if minDl := h.now().Add(45 * time.Second); sess.DeadlineTime.Before(minDl) {
+		sess.DeadlineTime = minDl
+		sess.Session.DeadlineAt = minDl.UnixMilli()
+	}
 	partnerID := sess.partnerOf(accountID)
 	if sess.ZonePickerID != "" {
 		sess.ZonePickerID = sess.partnerOf(sess.ZonePickerID)
 	} else {
 		sess.ZonePickerID = partnerID
 	}
+	avoid := sortedFailedZones(sess.FailedZones)
 
 	effects := []Effect{
 		{Kind: EffectLog, LogLevel: "WARN", AccountID: accountID, Server: sess.Session.Server, Reason: fmt.Sprintf("Khu hẹn K%d lỗi (%s) → đổi khu khác (lần %d)", f.MeetZoneID, f.Reason, sess.Session.RetryCount)},
-		{Kind: EffectSendZoneUpdate, AccountID: accountID, SessionID: sess.Session.SessionID, ZoneUpdate: &TradeZoneUpdateData{SessionID: sess.Session.SessionID, MeetMapID: sess.Session.MeetMapID, MeetZoneID: -1}},
-		{Kind: EffectSendZoneUpdate, AccountID: partnerID, SessionID: sess.Session.SessionID, ZoneUpdate: &TradeZoneUpdateData{SessionID: sess.Session.SessionID, MeetMapID: sess.Session.MeetMapID, MeetZoneID: -1}},
+		{Kind: EffectSendZoneUpdate, AccountID: accountID, SessionID: sess.Session.SessionID, ZoneUpdate: &TradeZoneUpdateData{SessionID: sess.Session.SessionID, MeetMapID: sess.Session.MeetMapID, MeetZoneID: -1, AvoidZones: append([]int(nil), avoid...)}},
+		{Kind: EffectSendZoneUpdate, AccountID: partnerID, SessionID: sess.Session.SessionID, ZoneUpdate: &TradeZoneUpdateData{SessionID: sess.Session.SessionID, MeetMapID: sess.Session.MeetMapID, MeetZoneID: -1, AvoidZones: append([]int(nil), avoid...)}},
 	}
 	effects = append(effects, h.buildAssignEffectsLocked(sess, settings)...)
 	return effects
@@ -111,12 +136,37 @@ func (h *Hub) OnTradeProgress(accountID string, p socket.TradeProgressPayload, a
 	case "arrived", "invited", "accepted", "items_put", "locked", "confirmed":
 		sess.Session.Stage = strings.ToLower(strings.TrimSpace(p.Stage))
 		return nil
+	case "wait_cooldown":
+		waitSec := p.ActualQty
+		if waitSec < 5 {
+			waitSec = 15
+		}
+		if waitSec > 130 {
+			waitSec = 130
+		}
+		timeoutSec := positiveOr(settings.TradeTimeoutSec, 100)
+		ext := h.now().Add(time.Duration(waitSec+timeoutSec) * time.Second)
+		maxCap := h.now().Add(180 * time.Second)
+		if ext.After(maxCap) {
+			ext = maxCap
+		}
+		if ext.After(sess.DeadlineTime) {
+			sess.DeadlineTime = ext
+			sess.Session.DeadlineAt = ext.UnixMilli()
+		}
+		sess.Session.Stage = "wait_cooldown"
+		return nil
 	case "failed", "cancelled":
 		reason := strings.TrimSpace(p.Reason)
 		if reason == "" {
 			reason = "Phiên GD bị hủy"
 		}
 		low := strings.ToLower(reason)
+		if strings.Contains(low, "không đủ chỗ chứa") || strings.Contains(low, "hành trang đầy") {
+			if rs, ok := h.awakeReceivers[sess.ReceiverID]; ok {
+				rs.DisableStackCredit = true
+			}
+		}
 		requeue := !strings.Contains(low, "từ chối") && !strings.Contains(low, "không còn vật phẩm")
 		return h.cancelSessionLocked(sess, strings.ToLower(strings.TrimSpace(p.Stage)), reason, requeue, accounts, settings)
 	case "completed":

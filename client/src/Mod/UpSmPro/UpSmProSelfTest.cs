@@ -20,7 +20,7 @@ namespace Mod.UpSmPro
             check("UpSmPro pacing safe_pc (max 415ms, cd*6/5, +500ms) va turbo (max 390ms, cd*1.1)",
                 safePunch == 415 && safeLong == 1200 && safeHeal == 5500 && turboPunch == 390);
 
-            // 1b. AIMD Auto-Tuner siết ms khi dính sạch, khu đông bỏ qua 1 KS nhưng trượt >=2 liên tiếp vẫn tự nới +8ms, giữ margin qua đổi khu
+            // 1b. Balanced AIMD Auto-Tuner v2 (+28ms, 10-shot window, corpse shot tach rieng, clamp 56ms qua doi khu)
             var tuner = new UpSmProAutoTuner();
             long tNow = 5000;
             for (int i = 0; i < 9; i++)
@@ -29,25 +29,28 @@ namespace Mod.UpSmPro
                 tuner.OnAttackSent(tNow, tNow - 10, eff, true, true, false);
                 tNow += eff;
             }
-            long expectedTight = UpSmProAutoTuner.InitialExtraMarginMs - 5L;
+            long expectedTight = UpSmProAutoTuner.InitialExtraMarginMs - 4L;
             bool tightened = tuner.ConfirmedHits == 8 && tuner.ExtraMarginMs == expectedTight
                 && tuner.ComputeCooldownMs(17, 330, "auto") == 330L + expectedTight
                 && System.Math.Abs(tuner.AccuracyPct - 100.0) < 0.1;
-            tuner.OnAttackSent(tNow, 0, 330L + expectedTight, true, false, false); // 1 phát KS đơn lẻ không phạt
+            tuner.OnAttackSent(tNow, 0, 330L + expectedTight, true, true, false, prevTargetsDead: true); // xac quai khong phat!
+            bool corpseSafe = tuner.CorpseShots == 1 && tuner.MissedHits == 0 && tuner.ExtraMarginMs == expectedTight;
+            tNow += 330L + expectedTight;
+            tuner.OnAttackSent(tNow, 0, 330L + expectedTight, true, false, false); // 1 phat miss don le chua phat
             bool crowdedSafe = tuner.ExtraMarginMs == expectedTight;
             tNow += 330L + expectedTight;
-            tuner.OnAttackSent(tNow, 0, 330L + expectedTight, true, false, false); // trượt phát thứ 2 liên tiếp -> vẫn nới +8ms
+            tuner.OnAttackSent(tNow, 0, 330L + expectedTight, true, false, false); // truot phat thu 2 lien tiep -> noi +8ms
             bool backedOff = tuner.MissedHits == 2 && tuner.ExtraMarginMs == expectedTight + 8L;
             long learned = tuner.ExtraMarginMs;
             tuner.OnZoneChange();
             bool zoneKept = tuner.ExtraMarginMs == learned;
             tuner.ExtraMarginMs = 120;
             tuner.OnZoneChange();
-            bool zoneClamped = tuner.ExtraMarginMs == 96;
+            bool zoneClamped = tuner.ExtraMarginMs == 56;
             tuner.ExtraMarginMs = UpSmProAutoTuner.MinExtraMarginMs;
-            bool clamped = tuner.ComputeCooldownMs(0, 300, "auto") == 304 && tuner.ComputeCooldownMs(7, 5000, "auto") == 5500;
-            check("UpSmProAutoTuner AIMD siet/lui theo ACK, giu margin qua doi khu va san 304ms",
-                tightened && crowdedSafe && backedOff && zoneKept && zoneClamped && clamped);
+            bool clamped = tuner.ComputeCooldownMs(0, 300, "auto") == 306 && tuner.ComputeCooldownMs(7, 5000, "auto") == 5500;
+            check("UpSmProAutoTuner v2 AIMD (+28ms, corpse shot, giu/clamp 56ms qua doi khu, san 306ms)",
+                tightened && corpseSafe && crowdedSafe && backedOff && zoneKept && zoneClamped && clamped);
 
             // 2. Stats & ETA calculator
             var stats = new UpSmProStats();
@@ -370,6 +373,91 @@ namespace Mod.UpSmPro
             bool noRepickDropped = !UpSmProCombatHelper.ShouldPickItemMap(groundDrop, dropCfg, out _, out _, out _);
             check("TDLT 0 phut phan biet ro + Vut do blacklist chong nghen + chong nhat lai item da vut",
                 tdltExpCheck && firstPickSlot0 && skipToSlot1 && dropRejectDetect && noRepickDropped);
+
+            // 15. IgnorePickItemIds (chuan Mod DP) + Non-TDLT melee pick <=36px + UpSmProMobWatchdog chong ket quai
+            var ignCfg = new UpSmProConfig { PickAll = true, KeepAllSkh = true, AutoPickGold = true };
+            using (var doc9 = JsonDocument.Parse("{\"settings\":{\"pick_all\":true,\"ignore_pick_item_ids\":[225,190,10,1958]}}"))
+                ignCfg.ApplyWrapper(doc9.RootElement);
+            var gJunk = new ItemMap((short)60, (short)225, 100, 100, 0, 0) { template = new ItemTemplate(225, 15, 3, "Mảnh đá vụn", "", 0, 0, 0, 0, true) };
+            var gEquip = new ItemMap((short)61, (short)10, 100, 100, 0, 0) { template = new ItemTemplate(10, 0, 3, "Áo vải", "", 0, 0, 0, 0, false) };
+            var gNrb = new ItemMap((short)62, (short)1958, 100, 100, 0, 0) { template = new ItemTemplate(1958, 27, 3, "Túi NRB", "", 0, 0, 0, 0, false) };
+            bool ignBlocksJunk = !UpSmProCombatHelper.ShouldPickItemMap(gJunk, ignCfg, out _, out _, out _)
+                && !UpSmProCombatHelper.ShouldPickItemMap(gEquip, ignCfg, out _, out _, out _)
+                && UpSmProCombatHelper.ShouldPickItemMap(gNrb, ignCfg, out bool nrbRare, out _, out _) && nrbRare;
+            bool nonTdltPickStrict = UpSmProLootPicker.DecideActionForItem(80, 0, false, false, 0) == LootStepKind.None
+                && UpSmProLootPicker.DecideActionForItem(30, 10, false, false, 0) == LootStepKind.Picked;
+            var wd = new UpSmProMobWatchdog();
+            wd.Blacklist(1, 1000L);
+            var wdMobs = new List<Mob> { new Mob { mobId = 1 }, new Mob { mobId = 2 } };
+            var wdFiltered = wd.FilterReachable(wdMobs, 5000L);
+            bool wdOk = wdFiltered.Count == 1 && wdFiltered[0].mobId == 2 && wd.FilterReachable(wdMobs, 15_000L).Count == 2;
+            check("IgnorePickItemIds chuan Mod DP + Non-TDLT chi nhat <=36px + MobWatchdog blacklist quai ket",
+                ignBlocksJunk && nonTdltPickStrict && wdOk);
+
+            // 16. P0 SellTrash SSOT: mac dinh tat, khoa cung Gang Huy Diet [+4], Than Linh, Thien Su, do +cap, da ep sao, SKH moi & unsellable blacklist
+            var sellCfg = new UpSmProConfig();
+            bool defaultSellOff = !sellCfg.AutoSellTrash;
+            sellCfg.AutoSellTrash = true;
+            sellCfg.MinKeepStars = 3;
+            ItemOption Opt(int id, int param) => new ItemOption { optionTemplate = new ItemOptionTemplate { id = id }, param = param };
+            var itemHdPlus4 = new Item { template = new ItemTemplate(657, 2, 0, "Găng Hủy Diệt", "", 14, 0, 0, 0, false), quantity = 1, itemOption = new[] { Opt(0, 13093), Opt(72, 4), Opt(21, 80), Opt(30, 0) } };
+            var itemTl = new Item { template = new ItemTemplate(555, 0, 0, "Áo Thần Linh", "", 13, 0, 0, 0, false), quantity = 1, itemOption = new[] { Opt(47, 500), Opt(21, 15) } };
+            var itemTs = new Item { template = new ItemTemplate(1054, 2, 0, "Găng Thiên Sứ", "", 15, 0, 0, 0, false), quantity = 1, itemOption = new[] { Opt(0, 15000) } };
+            var itemGokuPlus2 = new Item { template = new ItemTemplate(231, 0, 0, "Áo vàng Goku", "", 10, 0, 0, 0, false), quantity = 1, itemOption = new[] { Opt(47, 255), Opt(72, 2) } };
+            var itemSocketed = new Item { template = new ItemTemplate(0, 0, 0, "Áo vải 3 lỗ", "", 1, 0, 0, 0, false), quantity = 1, itemOption = new[] { Opt(47, 5), Opt(102, 1), Opt(107, 2) } };
+            var itemNewSkh = new Item { template = new ItemTemplate(0, 0, 0, "Áo vải 3 lỗ", "", 1, 0, 0, 0, false), quantity = 1, itemOption = new[] { Opt(47, 5), Opt(233, 0) } };
+            var itemEmptyOpt = new Item { template = new ItemTemplate(0, 0, 0, "Áo vải 3 lỗ", "", 1, 0, 0, 0, false), quantity = 1, itemOption = Array.Empty<ItemOption>() };
+            var itemWhiteTrash = new Item { template = new ItemTemplate(0, 0, 0, "Áo vải 3 lỗ", "", 1, 0, 0, 0, false), quantity = 1, itemOption = new[] { Opt(47, 5), Opt(107, 1) } };
+            var itemWhite3Star = new Item { template = new ItemTemplate(0, 0, 0, "Áo vải 3 lỗ", "", 1, 0, 0, 0, false), quantity = 1, itemOption = new[] { Opt(47, 5), Opt(107, 3) } };
+            bool sellFilterOk = !UpSmProShopAndBag.IsItemSafeTrashToSell(itemHdPlus4, sellCfg)
+                && !UpSmProShopAndBag.IsItemSafeTrashToSell(itemTl, sellCfg)
+                && !UpSmProShopAndBag.IsItemSafeTrashToSell(itemTs, sellCfg)
+                && !UpSmProShopAndBag.IsItemSafeTrashToSell(itemGokuPlus2, sellCfg)
+                && !UpSmProShopAndBag.IsItemSafeTrashToSell(itemSocketed, sellCfg)
+                && !UpSmProShopAndBag.IsItemSafeTrashToSell(itemNewSkh, sellCfg)
+                && !UpSmProShopAndBag.IsItemSafeTrashToSell(itemEmptyOpt, sellCfg)
+                && !UpSmProShopAndBag.IsItemSafeTrashToSell(itemWhite3Star, sellCfg)
+                && UpSmProShopAndBag.IsItemSafeTrashToSell(itemWhiteTrash, sellCfg);
+            var sbSell = new UpSmProShopAndBag();
+            var itemGokuLogin = new Item { template = new ItemTemplate(231, 0, 0, "Áo vàng Goku", "", 10, 0, 0, 0, false), quantity = 1, itemOption = new[] { Opt(47, 255) } };
+            var meLoginBag = new Char { arrItemBag = new[] { itemGokuLogin, itemHdPlus4, null } };
+            // Chưa chụp baseline -> fail-closed (-1); chụp xong -> bảo vệ 100% Áo vàng Goku (0 sao) lúc login!
+            bool preBaseBlocked = sbSell.FindNextTrashBagIndex(meLoginBag, sellCfg, 900L) == -1;
+            sbSell.EnsureLoginBagBaseline(meLoginBag);
+            bool loginGokuProtected = sbSell.FindNextTrashBagIndex(meLoginBag, sellCfg, 1000L) == -1;
+            // Nhặt thêm rác trắng mới ở slot 2 -> chỉ cho bán slot 2, tuyệt đối không động slot 0 Áo vàng Goku!
+            var meSell = new Char { arrItemBag = new[] { itemGokuLogin, itemHdPlus4, itemWhiteTrash } };
+            bool sellBlOk = sbSell.FindNextTrashBagIndex(meSell, sellCfg, 1100L) == 2;
+            sbSell.BlacklistUnsellable(2, 0, 1100L);
+            bool sellBlSkipped = sbSell.FindNextTrashBagIndex(meSell, sellCfg, 2000L) == -1
+                && UpSmProShopAndBag.IsSellRejectedMessage("Không thể bán vật phẩm này");
+            check("P0 SellTrash SSOT + Login Baseline Bag Guard (bao ve Ao vang Goku 0 sao & HD[+4]) + unsellable blacklist",
+                defaultSellOff && sellFilterOk && preBaseBlocked && loginGokuProtected && sellBlOk && sellBlSkipped);
+
+            // 17. Smart flying combat + Trade v1.0.4 (avoid_zones, sky y<=24, wait_cooldown) + Drop-by-ID id=0 & existing login equip
+            bool flyCombatOk = UpSmProCombatHelper.ComputeFlyingStandX(100, 300, 2000, false) == 280
+                && UpSmProCombatHelper.ComputeFlyingStandX(400, 300, 2000, false) == 320
+                && UpSmProCombatHelper.ComputeEffectiveVerticalRange(100, true) == 20
+                && UpSmProCombatHelper.ComputeEffectiveVerticalRange(100, false) == 100
+                && UpSmProCombatHelper.ComputeCombatStandY(160, 336, true) == 160
+                && UpSmProCombatHelper.ComputeCombatStandY(310, 336, false) == 336
+                && UpSmProCombatHelper.ShouldHoverKeepNudge(true, 300, 160, 300, 160, 1000L, 4000L);
+            var (apX, apY, apWait1) = NrbTradeEngine.ComputeApproachTarget(300, 5, 336, false, 1000L);
+            var (_, apY2, apWait2) = NrbTradeEngine.ComputeApproachTarget(300, 5, 336, false, 3500L);
+            bool tradeSkyOk = apX == 300 && apY == 336 && apWait1 && apY2 == 336 && !apWait2;
+            var tEng = new NrbTradeEngine(null);
+            tEng.Assign(new NrbTradeAssignment { SessionId = "s_az", Role = "receiver", PartnerCharId = 888001, TargetItemIds = new List<int> { 1958 }, MeetZoneId = 7, IsZonePicker = true }, nrbCfg);
+            using (var docZ = JsonDocument.Parse("{\"session_id\":\"s_az\",\"meet_map_id\":5,\"meet_zone_id\":-1,\"avoid_zones\":[7]}"))
+                tEng.OnZoneUpdate(docZ.RootElement);
+            tEng.OnServerNotice("Bạn cần online đủ 2 phút mới có thể giao dịch", 1000L, nrbCfg);
+            bool tradeHardeningOk = tEng.IsZoneFailed(7) && tEng.IsTradeBlocked(50_000L) && !tEng.IsTradeBlocked(130_000L);
+            var dropId0Cfg = new UpSmProConfig { AutoDropItems = true, DropItemIds = new HashSet<int> { 0, 657 }, MinKeepStars = 3 };
+            var meDrop0 = new Char { arrItemBag = new[] { itemHdPlus4, itemWhiteTrash } };
+            sbSell.EnsureLoginBagBaseline(meDrop0);
+            bool dropId0Ok = sbSell.FindNextDroppableBagIndex(meDrop0, dropId0Cfg, 1000L) == 1
+                && NrbInventory.SummarizeBagItems(new[] { itemWhiteTrash }, 40).Count == 1;
+            check("Smart flying combat + Trade v1.0.4 (avoid_zones/sky/2min) + Drop-by-ID id=0 (ke ca luc login)",
+                flyCombatOk && tradeSkyOk && tradeHardeningOk && dropId0Ok);
         }
     }
 }

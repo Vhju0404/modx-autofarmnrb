@@ -4,14 +4,15 @@ use std::sync::Arc;
 use crate::bot::goback::GobackState;
 use crate::bot::profile::{TrainProfile, ITEM_GOLD_BAR, ITEM_TDLT};
 use crate::bot::shop_bag_helpers::{
-    find_next_droppable_slot, find_usable_tdlt_slot, has_alternate_spec_buy, is_drop_rejected_msg,
+    capture_equip_baseline_counts, find_next_droppable_slot, find_next_trash_slot,
+    find_usable_tdlt_slot, has_alternate_spec_buy, is_drop_rejected_msg, is_sell_rejected_msg,
     total_tdlt_minutes, DROP_CONFIRM_TIMEOUT_MS, DROP_POST_CONFIRM_VERIFY_MS,
-    UNDROPPABLE_BLACKLIST_MS,
+    SELL_CONFIRM_TIMEOUT_MS, UNDROPPABLE_BLACKLIST_MS, UNSELLABLE_BLACKLIST_MS,
 };
 pub use crate::bot::shop_bag_helpers::{
     count_bag_item, find_any_tdlt_slot, find_bag_slot, find_charm_menu_idx, find_menu_idx,
-    find_storable_slot, find_trash_slot, is_porata_id, is_protected_drop_item,
-    is_slot_allowed_to_drop, is_tdlt_item_id, pick_grape_slot, pick_porata_slot,
+    find_storable_slot, is_porata_id, is_protected_drop_item, is_slot_allowed_to_drop,
+    is_slot_safe_trash_to_sell, is_tdlt_item_id, pick_grape_slot, pick_porata_slot,
     resolve_shop_buy_type, total_gems,
 };
 use crate::proto::codec::Packet;
@@ -59,6 +60,10 @@ pub struct ShopBagRunner {
     last_drop_ms: i64,
     pending_drop: Option<(i8, i16, i32, i64, bool)>, // (slot, tpl_id, qty, sent_ms, confirmed)
     undroppable_until_ms: HashMap<(i8, i16), i64>,
+    pending_sell: Option<(i8, i16, i32, i64, bool)>, // (slot, tpl_id, qty, sent_ms, confirmed)
+    unsellable_until_ms: HashMap<(i8, i16), i64>,
+    baseline_captured: bool,
+    baseline_equip_counts: HashMap<String, usize>,
     last_auto_use_global_ms: i64,
     last_use_item_ms: HashMap<i16, i64>,
     known_buff_icon: HashMap<i16, bool>,
@@ -102,6 +107,19 @@ impl ShopBagRunner {
         Some((stat, batch))
     }
 
+    pub fn rearm_login_bag_baseline(&mut self) {
+        self.baseline_captured = false;
+        self.pending_sell = None;
+        self.pending_drop = None;
+    }
+
+    pub fn ensure_login_bag_baseline(&mut self, st: &SessionState, world: &Arc<SharedWorld>) {
+        if !self.baseline_captured && !st.bag.is_empty() && world.has_any_item_meta() {
+            capture_equip_baseline_counts(st, world, &mut self.baseline_equip_counts);
+            self.baseline_captured = true;
+        }
+    }
+
     pub fn tick_passive(
         &mut self,
         st: &mut SessionState,
@@ -110,6 +128,7 @@ impl ShopBagRunner {
         now_ms: i64,
         out_pkts: &mut Vec<Packet>,
     ) {
+        self.ensure_login_bag_baseline(st, world);
         if st.is_die {
             return;
         }
@@ -194,7 +213,13 @@ impl ShopBagRunner {
                 }
             }
         } else if p.auto_drop_items && !p.drop_item_ids.is_empty() && self.pending_drop.is_none() && now_ms - self.last_drop_ms >= 550 {
-            if let Some((slot, tpl_id, qty)) = find_next_droppable_slot(st, p, world, &mut self.undroppable_until_ms, now_ms) {
+            if let Some((slot, tpl_id, qty)) = find_next_droppable_slot(
+                st,
+                p,
+                world,
+                &mut self.undroppable_until_ms,
+                now_ms,
+            ) {
                 self.pending_drop = Some((slot, tpl_id, qty, now_ms, false));
                 self.last_drop_ms = now_ms;
                 out_pkts.push(tx::use_item(1, 1, slot, -1));
@@ -262,6 +287,11 @@ impl ShopBagRunner {
         self.pending_drop = None;
     }
 
+    pub fn clear_unsellable_blacklist(&mut self) {
+        self.unsellable_until_ms.clear();
+        self.pending_sell = None;
+    }
+
     pub fn clear_charm_backoff(&mut self) {
         self.charm_blocked_until_ms = 0;
         self.last_charm_bought_ms = 0;
@@ -272,6 +302,12 @@ impl ShopBagRunner {
             if is_drop_rejected_msg(text) {
                 self.undroppable_until_ms.insert((slot, tpl_id), now_ms + UNDROPPABLE_BLACKLIST_MS);
                 self.pending_drop = None;
+            }
+        }
+        if let Some((slot, tpl_id, _, _, _)) = self.pending_sell {
+            if is_sell_rejected_msg(text) {
+                self.unsellable_until_ms.insert((slot, tpl_id), now_ms + UNSELLABLE_BLACKLIST_MS);
+                self.pending_sell = None;
             }
         }
         if !crate::bot::kilis_zone::is_shop_blocked_msg(text) {
@@ -308,6 +344,7 @@ impl ShopBagRunner {
         now_ms: i64,
         out_pkts: &mut Vec<Packet>,
     ) -> BagShopTask {
+        self.ensure_login_bag_baseline(st, world);
         if tdlt_active {
             self.tdlt_use_fail_slot = None;
             self.tdlt_use_fail_count = 0;
@@ -355,7 +392,19 @@ impl ShopBagRunner {
         if p.auto_store_house && st.free_bag_slots() < min_free && find_storable_slot(st, p).is_some() {
             return BagShopTask::StoreHomeChest;
         }
-        if p.auto_sell_trash && st.free_bag_slots() < min_free && find_trash_slot(st, p, world).is_some() {
+        if p.auto_sell_trash
+            && st.free_bag_slots() < min_free
+            && find_next_trash_slot(
+                st,
+                p,
+                world,
+                &mut self.unsellable_until_ms,
+                self.baseline_captured,
+                &self.baseline_equip_counts,
+                now_ms,
+            )
+            .is_some()
+        {
             return BagShopTask::SellTrash;
         }
         BagShopTask::None
@@ -601,8 +650,33 @@ impl ShopBagRunner {
         out_pkts: &mut Vec<Packet>,
     ) -> (bool, String) {
         let lbl = "Bán rác hành trang".to_string();
+        self.ensure_login_bag_baseline(st, world);
+        if !p.auto_sell_trash {
+            st.shop_open = false;
+            self.pending_sell = None;
+            return (true, lbl);
+        }
+        if let Some((slot, tpl_id, qty, sent_ms, _)) = self.pending_sell {
+            let cur = st.bag.iter().flatten().find(|it| it.index_ui == slot);
+            let gone_or_shrunk = match cur {
+                None => true,
+                Some(it) => it.template_id != tpl_id || it.quantity < qty,
+            };
+            if gone_or_shrunk {
+                self.pending_sell = None;
+            } else if now_ms - sent_ms >= SELL_CONFIRM_TIMEOUT_MS {
+                self.unsellable_until_ms.insert((slot, tpl_id), now_ms + UNSELLABLE_BLACKLIST_MS);
+                self.pending_sell = None;
+            }
+        }
+        let min_free = p.nrb_min_free_bag_slots.max(2);
+        if self.pending_sell.is_none() && st.free_bag_slots() >= min_free {
+            st.shop_open = false;
+            return (true, lbl);
+        }
         if st.map_id != SANTA_MAP_ID {
             st.shop_open = false;
+            self.pending_sell = None;
             nav.goto(SANTA_MAP_ID, st.map_id);
             return (false, lbl);
         }
@@ -610,15 +684,32 @@ impl ShopBagRunner {
             return (false, lbl);
         }
         if let Some((stype, sid)) = st.pending_sale_confirm.take() {
-            self.last_shop_act_ms = now_ms;
-            out_pkts.push(tx::sale_item(1, stype, sid));
+            if let Some((exp_slot, tpl_id, qty, _, _)) = self.pending_sell {
+                if stype == 1 && sid == exp_slot as i16 {
+                    self.pending_sell = Some((exp_slot, tpl_id, qty, now_ms, true));
+                    self.last_shop_act_ms = now_ms;
+                    out_pkts.push(tx::sale_item(1, stype, sid));
+                    return (false, lbl);
+                }
+            }
+        }
+        if self.pending_sell.is_some() {
             return (false, lbl);
         }
-        let Some(slot) = find_trash_slot(st, p, world) else {
+        let Some((slot, tpl_id, qty)) = find_next_trash_slot(
+            st,
+            p,
+            world,
+            &mut self.unsellable_until_ms,
+            self.baseline_captured,
+            &self.baseline_equip_counts,
+            now_ms,
+        ) else {
             st.shop_open = false;
             return (true, lbl);
         };
         if st.shop_open {
+            self.pending_sell = Some((slot, tpl_id, qty, now_ms, false));
             self.last_shop_act_ms = now_ms;
             out_pkts.push(tx::sale_item(0, 1, slot as i16));
             return (false, lbl);

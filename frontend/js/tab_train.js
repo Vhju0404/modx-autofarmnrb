@@ -164,7 +164,7 @@ window.TAB_TRAIN = {
           </div>
           <div class="toggle-row">
             <label class="chk-pill"><input type="checkbox" id="tNoAnim" ${cfg.fast_attack_no_anim ? "checked" : ""} /> Xóa hoạt ảnh skill &amp; xả gói trực tiếp</label>
-            <label class="chk-pill"><input type="checkbox" id="tTeleTdlt" ${cfg.tele_to_mob_tdlt !== false ? "checked" : ""} /> Tàn sát cả khu — Blink 0 hoạt ảnh tới mọi quái (TĐLT)</label>
+            <label class="chk-pill"><input type="checkbox" id="tTeleTdlt" ${cfg.tele_to_mob_tdlt ? "checked" : ""} /> Tàn sát cả khu — Blink 0 hoạt ảnh tới mọi quái (TĐLT)</label>
             <label class="chk-pill"><input type="checkbox" id="tUseTdlt" ${cfg.use_tdlt_if_have ? "checked" : ""} /> Tự bật TĐLT trong túi (521/1523/1524)</label>
             <label class="chk-pill"><input type="checkbox" id="tBuyTdlt" ${cfg.auto_buy_tdlt ? "checked" : ""} /> Tự qua Santa mua TĐLT (521)</label>
           </div>
@@ -249,7 +249,7 @@ window.TAB_TRAIN = {
             <label class="chk-pill"><input type="checkbox" id="tKeepSkh" ${cfg.keep_all_skh ? "checked" : ""} /> Giữ mọi đồ SKH</label>
             <label class="chk-pill"><input type="checkbox" id="tPickAll" ${cfg.pick_all ? "checked" : ""} /> Nhặt tất cả</label>
             <label class="chk-pill"><input type="checkbox" id="tStoreBox" ${cfg.auto_store_house ? "checked" : ""} /> Tự cất SKH/Sao vào Rương</label>
-            <label class="chk-pill" title="Bán trang bị (Áo/Quần/Găng/Giày/Rađa) không SKH và dưới N sao pha lê tại Santa"><input type="checkbox" id="tSellTrash" ${cfg.auto_sell_trash ? "checked" : ""} /> Tự bán rác trắng (&lt;N sao, ko SKH)</label>
+            <label class="chk-pill" title="Chỉ bán đồ trắng rớt quái (+0, không sao ép, không SKH, dưới N sao) tại Santa đến khi đủ ô trống nhận NRB; khóa tuyệt đối Thần Linh / Hủy Diệt / Thiên Sứ / đồ nâng cấp [+1..+8] / đồ khóa"><input type="checkbox" id="tSellTrash" ${cfg.auto_sell_trash ? "checked" : ""} /> Tự bán rác trắng (+0, ko SKH/HD/TL)</label>
             <label class="chk-pill"><input type="checkbox" id="tDropItems" ${cfg.auto_drop_items ? "checked" : ""} /> 🗑 Tự vứt item theo ID</label>
             <label class="chk-pill"><input type="checkbox" id="tUseItems" ${cfg.auto_use_items ? "checked" : ""} /> 🧪 Tự dùng item theo ID</label>
             <label class="chk-pill"><input type="checkbox" id="tBuyBar" ${cfg.auto_buy_gold_bar ? "checked" : ""} /> Tự mua Thỏi Vàng (457)</label>
@@ -258,8 +258,9 @@ window.TAB_TRAIN = {
             <div class="form-field"><label>Giữ trang bị ≥ N sao pha lê</label><input id="tMinStar" type="number" min="1" max="8" value="${cfg.min_keep_stars ?? 3}" /></div>
             <div class="form-field"><label>Ngưỡng vàng đi mua Thỏi Vàng</label><input id="tBarThr" type="number" value="${cfg.gold_bar_threshold ?? 1900000000}" /></div>
             <div class="form-field"><label>ID vật phẩm nhặt thêm (phẩy)</label><input id="tPickIds" value="${(cfg.pick_item_ids || []).join(",")}" oninput="APP_STATE.dirtyTabs.train=true;window.BAG_PICKER&&BAG_PICKER.syncHighlights()" /></div>
-            <div class="form-field"><label>ID item tự vứt tại bãi (khóa SKH/TV/TĐLT/Porata)</label><input id="tDropIds" value="${(cfg.drop_item_ids || []).join(",")}" placeholder="vd: 225, 190..." oninput="APP_STATE.dirtyTabs.train=true;window.BAG_PICKER&&BAG_PICKER.syncHighlights()" /></div>
-            <div class="form-field"><label>ID item tự dùng (tự nhận icon buff ItemTime)</label><input id="tUseIds" value="${(cfg.use_item_ids || []).join(",")}" placeholder="vd: 381,382,383,384,385" oninput="APP_STATE.dirtyTabs.train=true;window.BAG_PICKER&&BAG_PICKER.syncHighlights()" /></div>
+            <div class="form-field"><label>🚫 ID vật phẩm KHÔNG NHẶT (chuẩn Mod DP, khóa NRB)</label><input id="tIgnorePickIds" value="${(cfg.ignore_pick_item_ids || []).join(",")}" placeholder="vd: 225,220,221,441,74..." oninput="APP_STATE.dirtyTabs.train=true;window.BAG_PICKER&&BAG_PICKER.syncHighlights()" /></div>
+            <div class="form-field"><label>ID item tự vứt tại bãi (khóa SKH/TV/TĐLT/Porata/HD/TL)</label><input id="tDropIds" value="${(cfg.drop_item_ids || []).join(",")}" placeholder="vd: 0, 171, 225, 190..." oninput="TAB_TRAIN.onDropIdsInput(this.value)" /></div>
+            <div class="form-field"><label>ID item tự dùng (tự nhận icon buff ItemTime)</label><input id="tUseIds" value="${(cfg.use_item_ids || []).join(",")}" placeholder="vd: 381,382,383,384,385" oninput="TAB_TRAIN.onUseIdsInput(this.value)" /></div>
             <div class="form-field"><label>Chu kỳ dùng lại item ko icon buff (giây)</label><input id="tUseInterval" type="number" min="5" max="7200" value="${cfg.use_item_interval_sec ?? 600}" /></div>
           </div>
           <div id="tLiveBagBox">${window.BAG_PICKER ? BAG_PICKER.renderHtml(liveBag) : ""}</div>
@@ -370,12 +371,37 @@ window.TAB_TRAIN = {
     if (adjusted) FMT.toast("Đã chuyển Khu Up về -1 và mở khóa khu để Đổi khu khi hết quái hoạt động!", "info");
   },
 
+  onDropIdsInput(val) {
+    APP_STATE.dirtyTabs.train = true;
+    const hasId = (val || "").split(/[,\s;]+/).some((x) => { const n = parseInt(x, 10); return Number.isFinite(n) && n >= 0 && n <= 9999; });
+    if (hasId) {
+      const chk = document.getElementById("tDropItems");
+      if (chk && !chk.checked) {
+        chk.checked = true;
+        FMT.toast("Đã tự bật 🗑 Tự vứt item theo ID — nhớ bấm Lưu & Đồng Bộ Ngay!", "info");
+      }
+    }
+    if (window.BAG_PICKER) BAG_PICKER.syncHighlights();
+  },
+  onUseIdsInput(val) {
+    APP_STATE.dirtyTabs.train = true;
+    const hasId = (val || "").split(/[,\s;]+/).some((x) => { const n = parseInt(x, 10); return Number.isFinite(n) && n > 0 && n <= 9999; });
+    if (hasId) {
+      const chk = document.getElementById("tUseItems");
+      if (chk && !chk.checked) {
+        chk.checked = true;
+        FMT.toast("Đã tự bật 🧪 Tự dùng item theo ID — nhớ bấm Lưu & Đồng Bộ Ngay!", "info");
+      }
+    }
+    if (window.BAG_PICKER) BAG_PICKER.syncHighlights();
+  },
+
   async save() {
-    const parseIdList = (elId) => (document.getElementById(elId)?.value || "")
-      .split(/[,\s;]+/).map((x) => parseInt(x, 10)).filter((n) => Number.isFinite(n) && n > 0 && n <= 9999);
-    const pickIds = parseIdList("tPickIds");
-    const dropIds = parseIdList("tDropIds");
-    const useIds = parseIdList("tUseIds");
+    const parseIdList = (elId, minId = 0) => (document.getElementById(elId)?.value || "")
+      .split(/[,\s;]+/).map((x) => parseInt(x, 10)).filter((n) => Number.isFinite(n) && n >= minId && n <= 9999);
+    const pickIds = parseIdList("tPickIds", 0);
+    const dropIds = parseIdList("tDropIds", 0);
+    const useIds = parseIdList("tUseIds", 1);
     const maxHours = parseFloat(document.getElementById("tMaxHours")?.value || "0") || 0;
     const maxMins = maxHours > 0 ? Math.min(1440, Math.max(1, Math.round(maxHours * 60))) : 0;
     const applyAll = document.getElementById("tApplyMapAll")?.checked;
@@ -478,6 +504,7 @@ window.TAB_TRAIN = {
       min_keep_stars: parseInt(document.getElementById("tMinStar").value, 10) || 3,
       gold_bar_threshold: parseInt(document.getElementById("tBarThr").value, 10) || 1900000000,
       pick_item_ids: pickIds,
+      ignore_pick_item_ids: parseIdList("tIgnorePickIds", 0),
 
       target_power: parseInt(document.getElementById("tTPow").value, 10) || 0,
       target_gold: parseInt(document.getElementById("tTGold").value, 10) || 0,

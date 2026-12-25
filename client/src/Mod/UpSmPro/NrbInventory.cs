@@ -28,9 +28,11 @@ namespace Mod.UpSmPro
         public int PartnerCharId;
         public string PartnerCharName = "";
         public List<int> TargetItemIds = new List<int> { NrbInventory.ItemNrbPouchDefault };
+        public List<int> StackPriorityIds = new List<int>();
         public int MaxSlots = NrbInventory.MaxTradeSlots;
         public int MeetMapId = NrbInventory.MapDaoKame;
         public int MeetZoneId = -1;
+        public List<int> AvoidZones = new List<int>();
         public bool IsZonePicker;
         public string PreAction = "none";
         public int TimeoutSec = 120;
@@ -69,6 +71,18 @@ namespace Mod.UpSmPro
             }
             if (a.TargetItemIds.Count == 0)
                 a.TargetItemIds.Add(NrbInventory.ItemNrbPouchDefault);
+            if (o.TryGetProperty("stack_priority_ids", out var spEl) && spEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var el in spEl.EnumerateArray())
+                    if (el.TryGetInt32(out int sid2) && sid2 >= 1 && sid2 <= 9999 && !a.StackPriorityIds.Contains(sid2))
+                        a.StackPriorityIds.Add(sid2);
+            }
+            if (o.TryGetProperty("avoid_zones", out var azEl) && azEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var el in azEl.EnumerateArray())
+                    if (el.TryGetInt32(out int az) && az >= 0 && az <= 99 && !a.AvoidZones.Contains(az))
+                        a.AvoidZones.Add(az);
+            }
             return a;
         }
     }
@@ -144,7 +158,7 @@ namespace Mod.UpSmPro
             for (int i = 0; i < bag.Length; i++)
             {
                 var it = bag[i];
-                if (it?.template == null || it.template.id <= 0 || it.quantity <= 0) continue;
+                if (it?.template == null || it.template.id < 0 || it.quantity <= 0) continue;
                 int id = it.template.id;
                 string nm = string.IsNullOrEmpty(it.template.name) ? $"Item #{id}" : it.template.name;
                 if (map.TryGetValue(id, out var cur))
@@ -319,19 +333,55 @@ namespace Mod.UpSmPro
             }
         }
 
-        public static void FindMatchedBagSlots(Item[] bag, IList<int> targetIds, HashSet<int> rejectedUi, int maxSlots, List<(int arrIdx, sbyte uiIdx)> dst)
+        public static void FindMatchedBagSlots(Item[] bag, IList<int> targetIds, HashSet<int> rejectedUi, int maxSlots, List<(int arrIdx, sbyte uiIdx)> dst, IList<int> priorityIds = null)
         {
             dst.Clear();
-            if (bag == null || targetIds == null || targetIds.Count == 0) return;
-            for (int i = 0; i < bag.Length && dst.Count < maxSlots; i++)
+            if (bag == null || targetIds == null || targetIds.Count == 0 || maxSlots <= 0) return;
+            var rest = (priorityIds != null && priorityIds.Count > 0) ? new List<(int arrIdx, sbyte uiIdx)>() : null;
+            for (int i = 0; i < bag.Length; i++)
             {
                 var it = bag[i];
                 if (it?.template == null) continue;
                 if (!IsTarget(it.template.id, targetIds) || !IsTradable(it)) continue;
                 sbyte ui = (sbyte)i;
                 if (rejectedUi != null && rejectedUi.Contains(ui)) continue;
-                dst.Add((i, ui));
+                if (rest != null)
+                {
+                    if (IsTarget(it.template.id, priorityIds))
+                    {
+                        if (dst.Count < maxSlots) dst.Add((i, ui));
+                    }
+                    else rest.Add((i, ui));
+                }
+                else
+                {
+                    dst.Add((i, ui));
+                    if (dst.Count >= maxSlots) break;
+                }
             }
+            if (rest != null)
+            {
+                for (int i = 0; i < rest.Count && dst.Count < maxSlots; i++) dst.Add(rest[i]);
+            }
+        }
+
+        public static List<int> CollectBagStackableIds(Item[] bag, IList<int> targetIds)
+        {
+            var list = new List<int>();
+            if (bag == null || targetIds == null || targetIds.Count == 0) return list;
+            for (int i = 0; i < bag.Length; i++)
+            {
+                var it = bag[i];
+                if (it?.template == null) continue;
+                int tid = it.template.id;
+                if (!IsTarget(tid, targetIds) || !IsTradable(it)) continue;
+                bool stackable = it.template.isUpToUp || it.quantity > 1;
+                int maxSafe = tid == 457 ? 4500 : 45;
+                if (stackable && it.quantity < maxSafe && !list.Contains(tid))
+                    list.Add(tid);
+            }
+            list.Sort();
+            return list;
         }
 
         public static int FindFirstMatchedSlot(Item[] arr, IList<int> targetIds, HashSet<int> skipSlots = null)

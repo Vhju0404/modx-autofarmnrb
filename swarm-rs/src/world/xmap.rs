@@ -245,7 +245,9 @@ impl Navigator {
             st.reset_point_count = 0;
             self.rp_probed = false;
             self.portal_probe_mode = (self.portal_probe_mode + 1) % 3;
-            self.penalties.insert((edge.from_map, edge.to_map), now_ms + 30_000);
+            if graph.outgoing_count(edge.from_map) > 1 {
+                self.penalties.insert((edge.from_map, edge.to_map), now_ms + 30_000);
+            }
             self.route.clear();
             self.step_idx = 0;
             self.replan_count = self.replan_count.saturating_add(1);
@@ -302,7 +304,9 @@ impl Navigator {
                     out.push(tx::request_change_zone(alt));
                     return out;
                 }
-                self.penalties.insert((edge.from_map, edge.to_map), now_ms + 30_000);
+                if graph.outgoing_count(edge.from_map) > 1 {
+                    self.penalties.insert((edge.from_map, edge.to_map), now_ms + 30_000);
+                }
                 self.route.clear();
                 self.step_idx = 0;
                 self.replan_count = self.replan_count.saturating_add(1);
@@ -409,7 +413,10 @@ impl Navigator {
         }
         self.last_dst_x = tx;
         self.last_dst_y = ty;
-        let inside_before = is_inside_wp(st.cx, st.cy, &wp, st.map_id);
+        let y_tol = 24;
+        let x_tol = if self.portal_probe_mode > 0 { 24 } else { 96 };
+        let aligned_now = |cx: i16, cy: i16| (cx - tx).abs() <= x_tol && (cy - ty).abs() <= y_tol;
+        let inside_before = is_inside_wp(st.cx, st.cy, &wp, st.map_id) && aligned_now(st.cx, st.cy);
         if !inside_before {
             if now_ms - self.last_move_ms < 125 {
                 return;
@@ -421,12 +428,12 @@ impl Navigator {
             } else if st.reset_point_count >= 1 || near_portal {
                 64
             } else {
-                116
+                96
             };
             let moved_done = fast_nav_move_to(st, tx, ty, false, hop_cap, now_ms, out);
             self.last_sent_x = st.cx_send;
             self.last_sent_y = st.cy_send;
-            if !moved_done {
+            if !moved_done && !(is_inside_wp(st.cx, st.cy, &wp, st.map_id) && aligned_now(st.cx, st.cy)) {
                 return;
             }
         } else {
@@ -439,7 +446,7 @@ impl Navigator {
             st.cx_send = st.cx;
             st.cy_send = st.cy;
         }
-        if is_inside_wp(st.cx, st.cy, &wp, st.map_id) {
+        if is_inside_wp(st.cx, st.cy, &wp, st.map_id) && aligned_now(st.cx, st.cy) {
             self.last_change_req_ms = now_ms;
             let use_offline = wp.is_offline
                 || is_offline_map(edge.to_map)

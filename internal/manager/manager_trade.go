@@ -21,7 +21,7 @@ func (m *Manager) handleInventorySynced(accountID string, inv socket.InventorySy
 		manualWant := m.manualGomPending[accountID]
 		m.mu.RUnlock()
 		reason := strings.ToLower(strings.TrimSpace(inv.Reason))
-		allowQueue := manualWant || m.HasReachedNrbDailyGoal(accountID) || reason == "nrb_goal_gom" || reason == "manual_gom" || reason == "trade_completed" || reason == "trade_preempt_sync"
+		allowQueue := manualWant || m.HasReachedNrbDailyGoal(accountID) || reason == "nrb_goal_gom" || reason == "manual_gom" || reason == "trade_completed" || reason == "trade_preempt_sync" || strings.HasPrefix(reason, "prep_") || reason == "trade_bag_full_notice"
 		if !allowQueue {
 			m.patchAccountInventory(accountID, inv)
 			m.emitState()

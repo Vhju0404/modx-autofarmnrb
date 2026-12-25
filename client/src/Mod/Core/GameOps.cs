@@ -34,6 +34,8 @@ namespace Mod.Core
         }
         public static bool IsResetPointSettling(long nowMs)
             => lastResetPointAtMs > 0 && nowMs - lastResetPointAtMs < 350L;
+        public static bool IsRecentResetPoint(long nowMs, long windowMs = 1500L)
+            => lastResetPointAtMs > 0 && nowMs - lastResetPointAtMs < windowMs;
         public static bool IsTdltBlinkPaused(long nowMs)
             => lastResetPointAtMs > 0 && recentResetPointCount >= 2 && nowMs - lastResetPointAtMs < 8_000L;
         public static void SuspendPhysicsFor(long durationMs, long nowMs = 0)
@@ -216,7 +218,8 @@ namespace Mod.Core
                 ItemOption opt = item.itemOption[i];
                 if (opt?.optionTemplate == null) continue;
                 int id = opt.optionTemplate.id;
-                if ((id >= 127 && id <= 144) || (id >= 210 && id <= 215))
+                if ((id >= 127 && id <= 144) || (id >= 210 && id <= 215)
+                    || (id >= 233 && id <= 234) || (id >= 237 && id <= 248) || id == 254)
                     return true;
                 string fn = ModConfig.Fold(opt.optionTemplate.name ?? "");
                 if (fn.Contains("set", StringComparison.Ordinal) && fn.Contains("kichhoat", StringComparison.Ordinal))

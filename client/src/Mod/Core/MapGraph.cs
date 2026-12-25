@@ -117,6 +117,12 @@ namespace Mod.Core
                 RegisterBidirectionalPortal(maps[i], maps[i + 1], cost);
         }
 
+        public int OutgoingCount(int fromMap)
+        {
+            lock (graphLock)
+                return adj.TryGetValue(fromMap, out var list) ? list.Count : 0;
+        }
+
         public void PenalizeEdge(int fromMap, int toMap, long nowMs, int durationMs = 30000)
         {
             long key = EdgeKey(fromMap, toMap);

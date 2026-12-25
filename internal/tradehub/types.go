@@ -27,18 +27,20 @@ const (
 
 // TradeAssignData payload lệnh "trade_assign" bắn xuống Client (C# / Rust).
 type TradeAssignData struct {
-	SessionID       string `json:"session_id"`
-	Role            string `json:"role"` // "giver" | "receiver"
-	PartnerCharID   int    `json:"partner_char_id"`
-	PartnerCharName string `json:"partner_char_name"`
-	TargetItemIDs   []int  `json:"target_item_ids"`
-	MaxSlots        int    `json:"max_slots"`
-	MeetMapID       int    `json:"meet_map_id"`
-	MeetZoneID      int    `json:"meet_zone_id"`
-	IsZonePicker    bool   `json:"is_zone_picker"`
-	PreAction       string `json:"pre_action"` // "none" | "withdraw_items" | "store_items"
-	TimeoutSec      int    `json:"timeout_sec"`
-	StrictCharLock  bool   `json:"strict_char_lock"`
+	SessionID        string `json:"session_id"`
+	Role             string `json:"role"` // "giver" | "receiver"
+	PartnerCharID    int    `json:"partner_char_id"`
+	PartnerCharName  string `json:"partner_char_name"`
+	TargetItemIDs    []int  `json:"target_item_ids"`
+	StackPriorityIDs []int  `json:"stack_priority_ids,omitempty"`
+	MaxSlots         int    `json:"max_slots"`
+	MeetMapID        int    `json:"meet_map_id"`
+	MeetZoneID       int    `json:"meet_zone_id"`
+	AvoidZones       []int  `json:"avoid_zones,omitempty"`
+	IsZonePicker     bool   `json:"is_zone_picker"`
+	PreAction        string `json:"pre_action"` // "none" | "withdraw_items" | "store_items"
+	TimeoutSec       int    `json:"timeout_sec"`
+	StrictCharLock   bool   `json:"strict_char_lock"`
 }
 
 // TradeZoneUpdateData payload đồng bộ khu hẹn vắng giữa 2 bên.
@@ -46,6 +48,7 @@ type TradeZoneUpdateData struct {
 	SessionID  string `json:"session_id"`
 	MeetMapID  int    `json:"meet_map_id"`
 	MeetZoneID int    `json:"meet_zone_id"`
+	AvoidZones []int  `json:"avoid_zones,omitempty"`
 }
 
 // PostTradeActionData lệnh điều hướng sau khi xong 1 lượt GD hoặc quét rỗng.
@@ -88,29 +91,32 @@ type Effect struct {
 }
 
 type queueEntry struct {
-	Item       model.TradeQueueItem
-	BagFree    int
-	BoxFree    int
-	MatchedArr []model.ItemCount
+	Item        model.TradeQueueItem
+	BagFree     int
+	BoxFree     int
+	MatchedArr  []model.ItemCount
+	BagStackIDs []int
 }
 
 type receiverState struct {
-	AccountID       string
-	Server          string
-	Connected       bool
-	Synced          bool
-	AwaitSyncUntil  time.Time
-	CharID          int
-	CharName        string
-	LockedCharID    int
-	CharIDMismatch  bool
-	BagMatchedQty   int
-	BagMatchedSlots int
-	BoxMatchedQty   int
-	BoxMatchedSlots int
-	BagFree         int
-	BoxFree         int
-	StorageFull     bool
+	AccountID          string
+	Server             string
+	Connected          bool
+	Synced             bool
+	AwaitSyncUntil     time.Time
+	CharID             int
+	CharName           string
+	LockedCharID       int
+	CharIDMismatch     bool
+	BagMatchedQty      int
+	BagMatchedSlots    int
+	BoxMatchedQty      int
+	BoxMatchedSlots    int
+	BagFree            int
+	BoxFree            int
+	BagStackIDs        []int
+	DisableStackCredit bool
+	StorageFull        bool
 }
 
 type sleepWait struct {
@@ -131,10 +137,12 @@ type activeSession struct {
 	SenderBagSlots   int
 	SenderBoxQty     int
 	SenderBoxSlots   int
-	SenderBagFree    int
-	RecvBagFree      int
-	RecvBoxFree      int
-	MaxSlots         int
+	SenderBagFree     int
+	SenderBagStackIDs []int
+	RecvBagFree       int
+	RecvBoxFree       int
+	StackPriorityIDs  []int
+	MaxSlots          int
 	ZonePickerID     string
 	AssignedSent     bool
 	DeadlineTime     time.Time

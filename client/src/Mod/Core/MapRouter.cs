@@ -249,7 +249,8 @@ namespace Mod.Core
                 GameOps.ResetMapMoveCounters();
                 rpProbedOnMap = false;
                 portalProbeMode = (portalProbeMode + 1) % 3;
-                Graph.PenalizeEdge(edge.FromMap, edge.ToMap, nowMs, 30000);
+                if (Graph.OutgoingCount(edge.FromMap) > 1)
+                    Graph.PenalizeEdge(edge.FromMap, edge.ToMap, nowMs, 30000);
                 activeRoute = null;
                 replanCount++;
                 if (replanCount > MaxReplans)
@@ -320,7 +321,8 @@ namespace Mod.Core
                         int alt = GameOps.PickResyncZone(TileMap.zoneID, GameOps.PickBestZone(excludeCurrent: true));
                         if (GameOps.ChangeZone(alt)) { stepStalls = 0; mapChangeAttempts = 0; return; }
                     }
-                    Graph.PenalizeEdge(edge.FromMap, edge.ToMap, nowMs, 30000);
+                    if (Graph.OutgoingCount(edge.FromMap) > 1)
+                        Graph.PenalizeEdge(edge.FromMap, edge.ToMap, nowMs, 30000);
                     activeRoute = null; replanCount++;
                     if (replanCount > MaxReplans)
                     {
@@ -440,9 +442,7 @@ namespace Mod.Core
         {
             if (IsTdltActiveForNav() && !GameOps.IsTdltBlinkPaused(nowMs) && !GameOps.IsResetPointSettling(nowMs))
                 return GameOps.InstantBlinkTo(tx, ty, snapFloor);
-            if (GameOps.ResetPointCountOnMap == 0 && !TileMap.isInAirMap() && !GameOps.IsTdltBlinkPaused(nowMs) && !GameOps.IsResetPointSettling(nowMs))
-                return GameOps.DirectNavTeleportTo(tx, ty, snapFloor);
-            return GameOps.TeleportTo(tx, ty, snapFloor, maxHopPx);
+            return GameOps.TeleportTo(tx, ty, snapFloor, System.Math.Min(maxHopPx, 96));
         }
 
         /// <summary>
@@ -569,16 +569,20 @@ namespace Mod.Core
                 ModIpc.Log($"NAV_STALL map={TileMap.mapID}->{edge.ToMap} wp=({wp.minX}..{wp.maxX},{wp.minY}..{wp.maxY},e={wp.isEnter},o={wp.isOffline},{ExtractPopupFolded(wp)}) me=({me.cx},{me.cy}) dst=({tx},{ty}) floor={floorY} m={portalProbeMode} rp={GameOps.ResetPointCountOnMap}");
             }
 
-            bool inBox = IsInsideWaypoint(me.cx, me.cy, wp.minX, wp.minY, wp.maxX, wp.maxY, TileMap.mapID, isAir);
+            int yTol = 24;
+            int xTol = portalProbeMode > 0 ? 24 : 96;
+            bool isAligned(int px, int py) => System.Math.Abs(px - tx) <= xTol && System.Math.Abs(py - ty) <= yTol;
+            bool inBox = IsInsideWaypoint(me.cx, me.cy, wp.minX, wp.minY, wp.maxX, wp.maxY, TileMap.mapID, isAir)
+                && isAligned(me.cx, me.cy);
             if (!inBox && lastPortalMoveAtMs > 0 && nowMs - lastPortalMoveAtMs < 125L)
                 return;
             bool nearPortal = System.Math.Abs(me.cx - tx) <= 96 && System.Math.Abs(me.cy - ty) <= 96;
-            int hopCap = GameOps.ResetPointCountOnMap >= 2 ? 48 : ((GameOps.ResetPointCountOnMap >= 1 || nearPortal) ? 64 : 116);
+            int hopCap = GameOps.ResetPointCountOnMap >= 2 ? 48 : ((GameOps.ResetPointCountOnMap >= 1 || nearPortal) ? 64 : 96);
             ExecuteAtomicTransition(
                 Char.ischangingMap,
                 inBox,
                 () => { lastPortalMoveAtMs = nowMs; return FastNavMoveTo(tx, ty, snapFloor: false, hopCap, nowMs); },
-                () => IsInsideWaypoint(me.cx, me.cy, wp.minX, wp.minY, wp.maxX, wp.maxY, TileMap.mapID, isAir),
+                () => IsInsideWaypoint(me.cx, me.cy, wp.minX, wp.minY, wp.maxX, wp.maxY, TileMap.mapID, isAir) && isAligned(me.cx, me.cy),
                 () => ActionGate.TryPass(ActionChannel.Move),
                 ForceSendCharMove,
                 () => TriggerMapChange(wp.isOffline || isTraining, nowMs));

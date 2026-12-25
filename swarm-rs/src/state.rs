@@ -328,6 +328,7 @@ pub struct SessionState {
     pub client_input: Option<ClientInputState>,
     pub captcha: Option<CaptchaState>,
     pub captcha_seq: u32,
+    pub captcha_feedback_event: Option<i8>,
     pub choose_chars: Vec<(i32, String)>,
     pub clan_candidates: Vec<(i32, String, i32, i32)>,
     pub trade: TradeWireState,
@@ -344,6 +345,7 @@ pub struct SessionState {
     pub last_exp_ms: i64,
     pub last_power_seen: i64,
     pub reset_point_count: u32,
+    pub recent_reset_point_count: u32,
     pub last_reset_point_ms: i64,
     pub last_attack_sent_ms: i64,
     pub last_hit_confirm_ms: i64,
@@ -443,6 +445,7 @@ impl Default for SessionState {
             client_input: None,
             captcha: None,
             captcha_seq: 0,
+            captcha_feedback_event: None,
             choose_chars: Vec::new(),
             clan_candidates: Vec::new(),
             trade: TradeWireState::default(),
@@ -457,6 +460,7 @@ impl Default for SessionState {
             last_exp_ms: 0,
             last_power_seen: 0,
             reset_point_count: 0,
+            recent_reset_point_count: 0,
             last_reset_point_ms: 0,
             last_attack_sent_ms: 0,
             last_hit_confirm_ms: 0,
@@ -470,6 +474,18 @@ impl Default for SessionState {
 }
 
 impl SessionState {
+    pub fn record_reset_point(&mut self, now_ms: i64) {
+        self.recent_reset_point_count = if self.last_reset_point_ms > 0
+            && now_ms - self.last_reset_point_ms <= 15_000
+        {
+            self.recent_reset_point_count.saturating_add(1)
+        } else {
+            1
+        };
+        self.reset_point_count = self.reset_point_count.saturating_add(1);
+        self.last_reset_point_ms = now_ms;
+    }
+
     pub fn has_entered_world(&self) -> bool {
         self.phase == ScreenPhase::InWorld && !self.char_name.is_empty()
     }

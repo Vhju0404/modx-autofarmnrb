@@ -37,9 +37,11 @@ pub struct TradeAssignment {
     pub partner_char_id: i32,
     pub partner_char_name: String,
     pub target_item_ids: Vec<i16>,
+    pub stack_priority_ids: Vec<i16>,
     pub max_slots: usize,
     pub meet_map_id: u16,
     pub meet_zone_id: i8,
+    pub avoid_zones: Vec<i8>,
     pub is_zone_picker: bool,
     pub pre_action: String,
     pub timeout_sec: i32,
@@ -53,9 +55,11 @@ impl Default for TradeAssignment {
             partner_char_id: 0,
             partner_char_name: String::new(),
             target_item_ids: vec![ITEM_NRB_POUCH_DEFAULT],
+            stack_priority_ids: Vec::new(),
             max_slots: MAX_TRADE_SLOTS,
             meet_map_id: MAP_DAO_KAME,
             meet_zone_id: -1,
+            avoid_zones: Vec::new(),
             is_zone_picker: false,
             pre_action: "none".into(),
             timeout_sec: 120,
@@ -84,12 +88,22 @@ impl TradeAssignment {
         if target_item_ids.is_empty() {
             target_item_ids.push(ITEM_NRB_POUCH_DEFAULT);
         }
+        let stack_priority_ids: Vec<i16> = v
+            .get("stack_priority_ids")
+            .and_then(|x| x.as_array())
+            .map(|a| a.iter().filter_map(|i| i.as_i64()).filter(|&i| (1..=9999).contains(&i)).map(|i| i as i16).collect())
+            .unwrap_or_default();
         let max_slots = v.get("max_slots").and_then(|x| x.as_u64()).unwrap_or(8).clamp(1, MAX_TRADE_SLOTS as u64) as usize;
         let mut meet_map_id = v.get("meet_map_id").and_then(|x| x.as_u64()).unwrap_or(MAP_DAO_KAME as u64) as u16;
         if meet_map_id != MAP_DAO_KAME && meet_map_id != MAP_SIEU_THI {
             meet_map_id = MAP_DAO_KAME;
         }
         let meet_zone_id = v.get("meet_zone_id").and_then(|x| x.as_i64()).unwrap_or(-1).clamp(-1, 99) as i8;
+        let avoid_zones: Vec<i8> = v
+            .get("avoid_zones")
+            .and_then(|x| x.as_array())
+            .map(|a| a.iter().filter_map(|i| i.as_i64()).filter(|&i| (0..=99).contains(&i)).map(|i| i as i8).collect())
+            .unwrap_or_default();
         let is_zone_picker = v.get("is_zone_picker").and_then(|x| x.as_bool()).unwrap_or(false);
         let pre_action = v.get("pre_action").and_then(|x| x.as_str()).unwrap_or("none").trim().to_ascii_lowercase();
         let timeout_sec = v.get("timeout_sec").and_then(|x| x.as_i64()).unwrap_or(120).clamp(30, 600) as i32;
@@ -99,9 +113,11 @@ impl TradeAssignment {
             partner_char_id,
             partner_char_name,
             target_item_ids,
+            stack_priority_ids,
             max_slots,
             meet_map_id,
             meet_zone_id,
+            avoid_zones,
             is_zone_picker,
             pre_action,
             timeout_sec,
@@ -242,7 +258,7 @@ pub fn summarize_bag_items(
     }
     let mut map = BTreeMap::<i16, (i32, usize)>::new();
     for s in bag.iter().flatten() {
-        if s.template_id <= 0 || s.quantity <= 0 {
+        if s.template_id < 0 || s.quantity <= 0 {
             continue;
         }
         let e = map.entry(s.template_id).or_insert((0, 0));
@@ -298,17 +314,26 @@ pub fn summarize_matched_named(
         .collect()
 }
 
+#[cfg(test)]
 pub fn find_matched_bag_slots(
     bag: &[Option<ItemSlot>],
     targets: &[i16],
     rejected: &[i8],
     max_slots: usize,
 ) -> Vec<(usize, i8)> {
-    let mut out = Vec::new();
+    find_matched_bag_slots_prioritized(bag, targets, &[], rejected, max_slots)
+}
+
+pub fn find_matched_bag_slots_prioritized(
+    bag: &[Option<ItemSlot>],
+    targets: &[i16],
+    priority_ids: &[i16],
+    rejected: &[i8],
+    max_slots: usize,
+) -> Vec<(usize, i8)> {
+    let mut prio = Vec::new();
+    let mut rest = Vec::new();
     for (arr_idx, opt) in bag.iter().enumerate() {
-        if out.len() >= max_slots {
-            break;
-        }
         let Some(it) = opt.as_ref() else { continue };
         if !is_target_item(it.template_id, targets) || !is_tradable(it) {
             continue;
@@ -317,8 +342,39 @@ pub fn find_matched_bag_slots(
         if rejected.contains(&ui) {
             continue;
         }
-        out.push((arr_idx, ui));
+        if !priority_ids.is_empty() && priority_ids.contains(&it.template_id) {
+            prio.push((arr_idx, ui));
+        } else {
+            rest.push((arr_idx, ui));
+        }
     }
+    prio.extend(rest);
+    prio.truncate(max_slots);
+    prio
+}
+
+/// Trả về danh sách ID mục tiêu đang nằm trong hành trang có thể xếp chồng tiếp (còn dư headroom stack)
+/// để Go Hub không bóp nhầm `MaxSlots = 1` khi Acc Nhận còn ít ô trống nhưng đã có sẵn stack cùng ID.
+pub fn collect_bag_stackable_ids(
+    bag: &[Option<ItemSlot>],
+    targets: &[i16],
+    is_stackable: impl Fn(i16) -> bool,
+) -> Vec<i16> {
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for it in bag.iter().flatten() {
+        if !is_target_item(it.template_id, targets) || !is_tradable(it) {
+            continue;
+        }
+        let stackable = is_stackable(it.template_id) || it.quantity > 1;
+        let max_safe = if it.template_id == 457 { 4500 } else { 45 };
+        if stackable && it.quantity < max_safe && !out.contains(&it.template_id) {
+            out.push(it.template_id);
+        }
+    }
+    out.sort_unstable();
     out
 }
 
@@ -385,7 +441,7 @@ mod tests {
         let world = SharedWorld::load(std::path::Path::new("."));
         if let Ok(mut meta) = world.meta.write() {
             meta.items.insert(225, crate::world::shared::ItemTemplateMeta {
-                id: 225, item_type: 15, gender: 3, name: "Mảnh đá vụn".into(), str_require: 0, icon_id: 0,
+                id: 225, item_type: 15, gender: 3, name: "Mảnh đá vụn".into(), level: 0, str_require: 0, icon_id: 0, is_up_to_up: true,
             });
         }
         let bag = vec![

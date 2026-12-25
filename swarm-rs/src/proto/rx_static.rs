@@ -8,19 +8,42 @@ use crate::world::shared::{ItemTemplateMeta, MobTemplateMeta, NpcTemplateMeta, S
 pub fn parse_tile_set(rd: &mut Reader<'_>, world: &Arc<SharedWorld>) -> io::Result<()> {
     let n_tile = rd.read_u8()? as usize;
     let mut sets = Vec::with_capacity(n_tile);
-    for _ in 0..n_tile {
-        let n_type = rd.read_u8()? as usize;
+    'outer: for _ in 0..n_tile {
+        if rd.remaining() == 0 {
+            // TeaMobi v250 gửi nTile=37 nhưng chỉ có 36 bộ tile hoàn chỉnh (1670B); C# Controller.cs giữ đủ sets 0..35.
+            break;
+        }
+        let Ok(n_type_b) = rd.read_u8() else { break };
+        let n_type = n_type_b as usize;
         let mut rules = Vec::with_capacity(n_type);
         for _ in 0..n_type {
-            let mask = rd.read_i32()?;
-            let n_idx = rd.read_u8()? as usize;
-            let indices = rd.read_bytes(n_idx)?.to_vec();
-            rules.push((mask, indices));
+            let Ok(mask) = rd.read_i32() else {
+                if !rules.is_empty() {
+                    sets.push(rules);
+                }
+                break 'outer;
+            };
+            let Ok(n_idx_b) = rd.read_u8() else {
+                if !rules.is_empty() {
+                    sets.push(rules);
+                }
+                break 'outer;
+            };
+            let n_idx = n_idx_b as usize;
+            let Ok(indices) = rd.read_bytes(n_idx) else {
+                if !rules.is_empty() {
+                    sets.push(rules);
+                }
+                break 'outer;
+            };
+            rules.push((mask, indices.to_vec()));
         }
         sets.push(rules);
     }
-    if let Ok(mut w) = world.tile_sets.write() {
-        w.sets = sets;
+    if !sets.is_empty() {
+        if let Ok(mut w) = world.tile_sets.write() {
+            w.sets = sets;
+        }
     }
     Ok(())
 }
@@ -154,11 +177,11 @@ pub fn parse_item_new(rd: &mut Reader<'_>, world: &Arc<SharedWorld>, forced_type
             let gender = rd.read_i8()?;
             let name = rd.read_utf()?;
             let _desc = rd.read_utf()?;
-            let _lvl = rd.read_i8()?;
+            let level = rd.read_i8()?;
             let str_req = rd.read_i32()?;
             let icon_id = rd.read_i16()?;
             let _part = rd.read_i16()?;
-            let _is_up = rd.read_bool()?;
+            let is_up_to_up = rd.read_bool()?;
             items.insert(
                 id as i16,
                 ItemTemplateMeta {
@@ -166,8 +189,10 @@ pub fn parse_item_new(rd: &mut Reader<'_>, world: &Arc<SharedWorld>, forced_type
                     item_type,
                     gender,
                     name,
+                    level,
                     str_require: str_req,
                     icon_id,
+                    is_up_to_up,
                 },
             );
         }
@@ -178,4 +203,28 @@ pub fn parse_item_new(rd: &mut Reader<'_>, world: &Arc<SharedWorld>, forced_type
         }
     }
     Ok(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn tile_set_truncated_ntile_37_preserves_all_36_sets() {
+        let mut buf = Vec::new();
+        buf.push(37u8); // TeaMobi v250 declares 37 sets but only sends 36 complete sets
+        for _ in 0..36 {
+            buf.push(1u8); // 1 rule
+            buf.extend_from_slice(&2i32.to_be_bytes()); // T_TOP
+            buf.push(2u8); // 2 tile indices
+            buf.push(5u8);
+            buf.push(6u8);
+        }
+        let world = SharedWorld::load(Path::new("."));
+        let mut rd = Reader::new(&buf);
+        parse_tile_set(&mut rd, &world).unwrap();
+        let len = world.tile_sets.read().unwrap().sets.len();
+        assert_eq!(len, 36, "must preserve all 36 complete tile sets on trailing EOF");
+    }
 }

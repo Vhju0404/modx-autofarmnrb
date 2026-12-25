@@ -35,8 +35,8 @@ func TestStoreVaultEncryptDecryptAndNormalize(t *testing.T) {
 	if saved.MobKindFilter != "fly" {
 		t.Fatalf("expected normalized mob_kind_filter=fly, got %q", saved.MobKindFilter)
 	}
-	if def := model.DefaultSettings(); !def.TeleToMobTDLT || def.MobKindFilter != "all" || def.AttackPaceMode != "auto" {
-		t.Fatalf("expected default TeleToMobTDLT=true, MobKindFilter=all, AttackPaceMode=auto, got %+v", def)
+	if def := model.DefaultSettings(); def.TeleToMobTDLT || def.MobKindFilter != "all" || def.AttackPaceMode != "auto" {
+		t.Fatalf("expected default TeleToMobTDLT=false, MobKindFilter=all, AttackPaceMode=auto, got %+v", def)
 	}
 
 	rawBytes, err := os.ReadFile(filepath.Join(dir, "settings.json"))
@@ -159,7 +159,7 @@ func TestNormalizeDropUseItemIDsAndDailyResetTime(t *testing.T) {
 	cfg := st.GetSettings()
 	cfg.AutoFusionPorata = true
 	cfg.AutoDropItems = true
-	cfg.DropItemIDs = []int{454, 921, 1884, 457, 521, 193, 194, 211, 212, 225, 190, 225}
+	cfg.DropItemIDs = []int{0, 454, 921, 1884, 457, 521, 193, 194, 211, 212, 225, 190, 225}
 	cfg.AutoUseItems = true
 	cfg.UseItemIDs = []int{454, 921, 1884, 381, 382, 381}
 	cfg.UseItemIntervalSec = 2 // phải về mặc định 600
@@ -168,8 +168,8 @@ func TestNormalizeDropUseItemIDsAndDailyResetTime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveSettings: %v", err)
 	}
-	if len(saved.DropItemIDs) != 2 || saved.DropItemIDs[0] != 225 || saved.DropItemIDs[1] != 190 {
-		t.Fatalf("protected IDs leaked into DropItemIDs: %v", saved.DropItemIDs)
+	if len(saved.DropItemIDs) != 3 || saved.DropItemIDs[0] != 0 || saved.DropItemIDs[1] != 225 || saved.DropItemIDs[2] != 190 {
+		t.Fatalf("expected [0 225 190] with id=0 allowed and protected IDs stripped, got: %v", saved.DropItemIDs)
 	}
 	if len(saved.UseItemIDs) != 2 || saved.UseItemIDs[0] != 381 || saved.UseItemIDs[1] != 382 {
 		t.Fatalf("Porata leaked into UseItemIDs: %v", saved.UseItemIDs)
@@ -223,12 +223,74 @@ func TestKilisEmptyZoneAndTdltVariants(t *testing.T) {
 		}
 	}
 	cfg.KilisAmuletMinutes = 99
-	cfg.DropItemIDs = []int{521, 1523, 1524, 225}
+	cfg.DropItemIDs = []int{521, 1523, 1524, 555, 657, 691, 1054, 225}
 	saved, err := st.SaveSettings(cfg)
 	if err != nil || saved.KilisAmuletMinutes != 0 {
 		t.Fatalf("invalid kilis must normalize to 0, got %d err=%v", saved.KilisAmuletMinutes, err)
 	}
 	if len(saved.DropItemIDs) != 1 || saved.DropItemIDs[0] != 225 {
 		t.Fatalf("TDLT 521/1523/1524 must be protected from drop list, got %v", saved.DropItemIDs)
+	}
+	cfg.IgnorePickItemIDs = []int{1958, 925, 931, 225, 441, 225, 74}
+	saved2, err := st.SaveSettings(cfg)
+	if err != nil {
+		t.Fatalf("save ignore_pick_item_ids failed: %v", err)
+	}
+	if len(saved2.IgnorePickItemIDs) != 3 || saved2.IgnorePickItemIDs[0] != 225 || saved2.IgnorePickItemIDs[1] != 441 || saved2.IgnorePickItemIDs[2] != 74 {
+		t.Fatalf("expected [225 441 74] with NRB protected, got %v", saved2.IgnorePickItemIDs)
+	}
+}
+
+func TestAutoSellTrashDefaultOffAndLegacyMigration(t *testing.T) {
+	def := model.DefaultSettings()
+	if def.AutoSellTrash || !def.SellTrashSafetyMigrated {
+		t.Fatalf("expected default AutoSellTrash=false & migrated=true, got sell=%v migrated=%v", def.AutoSellTrash, def.SellTrashSafetyMigrated)
+	}
+
+	// Giả lập settings.json cũ từ v1.0.3 (auto_sell_trash=true, chưa có sell_trash_safety_migrated)
+	dir := t.TempDir()
+	legacyJSON := `{"farm_map_id":29,"auto_sell_trash":true,"min_keep_stars":3,"nrb_min_free_bag_slots":2}`
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(legacyJSON), 0o600); err != nil {
+		t.Fatalf("seed legacy settings.json: %v", err)
+	}
+	st, err := New(dir)
+	if err != nil {
+		t.Fatalf("New store legacy migrate failed: %v", err)
+	}
+	if st.GetSettings().AutoSellTrash || !st.GetSettings().SellTrashSafetyMigrated {
+		t.Fatalf("legacy v1.0.3 settings must auto-disable AutoSellTrash once, got %+v", st.GetSettings())
+	}
+
+	// Nếu người dùng chủ động bật lại AutoSellTrash ở v1.0.4 -> reload phải giữ nguyên true
+	cfg := st.GetSettings()
+	cfg.AutoSellTrash = true
+	if _, err := st.SaveSettings(cfg); err != nil {
+		t.Fatalf("SaveSettings explicit AutoSellTrash=true failed: %v", err)
+	}
+	st2, err := New(dir)
+	if err != nil {
+		t.Fatalf("reload store failed: %v", err)
+	}
+	if !st2.GetSettings().AutoSellTrash {
+		t.Fatalf("deliberate v1.0.4 AutoSellTrash=true must persist across restart")
+	}
+}
+
+func TestFreshStoreGettersNonNilJSONArrays(t *testing.T) {
+	st, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New store failed: %v", err)
+	}
+	if st.GetTradeHistory() == nil {
+		t.Fatalf("GetTradeHistory must return non-nil empty slice (JSON [], not null)")
+	}
+	if st.GetProxies() == nil {
+		t.Fatalf("GetProxies must return non-nil empty slice (JSON [], not null)")
+	}
+	if st.GetAccounts() == nil {
+		t.Fatalf("GetAccounts must return non-nil empty slice (JSON [], not null)")
+	}
+	if st.GetServers() == nil {
+		t.Fatalf("GetServers must return non-nil slice")
 	}
 }

@@ -40,7 +40,7 @@ namespace Mod.UpSmPro
 
         // 2. Train mượt & Combo 27 Skill
         public string TrainMode = "tdlt";            // "tdlt" | "chay"
-        public bool TeleToMobTdlt = true;            // true = blink 1 gói không hoạt ảnh tàn sát cả khu
+        public bool TeleToMobTdlt = false;           // false = đứng 1 chỗ tàn sát toàn map chuẩn up-sm-pro; true = blink sát quái
         public bool FastAttackNoAnim = true;         // Xóa hoạt ảnh skillPaint, xả gói trực tiếp
         public string AttackPaceMode = "auto";       // "auto" | "safe_pc" | "turbo"
         public string AttackSkillMode = "melee_only";// "punch_only" | "melee_only" | "all" | "slots"
@@ -90,6 +90,7 @@ namespace Mod.UpSmPro
         public int MinKeepStars = 3;
         public bool PickAll;
         public HashSet<int> PickItemIds = new HashSet<int> { 77, 190, 457, 861 };
+        public HashSet<int> IgnorePickItemIds = new HashSet<int>();
         public bool AutoStoreHouse = true;
         public bool AutoSellTrash;
         public bool AutoDropItems;
@@ -253,6 +254,7 @@ namespace Mod.UpSmPro
             MinKeepStars = System.Math.Clamp(GetInt(s, "min_keep_stars", MinKeepStars), 1, 8);
             PickAll = GetBool(s, "pick_all", PickAll);
             ReadIntSet(s, "pick_item_ids", PickItemIds);
+            ReadIntSet(s, "ignore_pick_item_ids", IgnorePickItemIds);
             AutoStoreHouse = GetBool(s, "auto_store_house", AutoStoreHouse);
             AutoSellTrash = GetBool(s, "auto_sell_trash", AutoSellTrash);
             AutoDropItems = GetBool(s, "auto_drop_items", AutoDropItems);

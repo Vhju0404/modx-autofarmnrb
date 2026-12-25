@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::bot::fsm::OutboundEvent;
 use crate::bot::nrb_inventory::{
-    count_free_slots, count_matched, diff_transferred_items, find_matched_bag_slots,
+    count_free_slots, count_matched, diff_transferred_items, find_matched_bag_slots_prioritized,
     is_target_item, snapshot_bag_counts, TradeAssignment, MAP_DAO_KAME, MAP_SIEU_THI,
     MAX_TRADE_SLOTS,
 };
@@ -49,12 +49,18 @@ pub struct TradeEngine {
     chest_skip_slots: Vec<i8>,
     chest_last_slot: i8,
     chest_slot_tries: u8,
+    chest_pending_slot: i8,
+    chest_pending_since: i64,
     zone_ask_at: i64,
     zone_sw_at: i64,
     grounded_at: i64,
     zones_seen_ms: i64,
     pending_pick_zone: i8,
     partner_seen_at: i64,
+    failed_zones: Vec<i8>,
+    invite_tries: u8,
+    last_trade_finished_at: i64,
+    trade_blocked_until_ms: i64,
     sent_arrived: bool,
     sent_invited: bool,
     sent_lock: bool,
@@ -92,12 +98,18 @@ impl Default for TradeEngine {
             chest_skip_slots: Vec::new(),
             chest_last_slot: -1,
             chest_slot_tries: 0,
+            chest_pending_slot: -1,
+            chest_pending_since: 0,
             zone_ask_at: 0,
             zone_sw_at: 0,
             grounded_at: 0,
             zones_seen_ms: 0,
             pending_pick_zone: -1,
             partner_seen_at: 0,
+            failed_zones: Vec::new(),
+            invite_tries: 0,
+            last_trade_finished_at: 0,
+            trade_blocked_until_ms: 0,
             sent_arrived: false,
             sent_invited: false,
             sent_lock: false,
@@ -160,17 +172,34 @@ impl TradeEngine {
         }
         if let Some(cur) = self.active.as_mut() {
             if cur.session_id == a.session_id && self.sub != TradeSub::Idle {
+                let avoid = a.avoid_zones.clone();
+                let new_zone = a.meet_zone_id;
                 cur.meet_map_id = a.meet_map_id;
-                cur.meet_zone_id = a.meet_zone_id;
+                cur.meet_zone_id = new_zone;
                 cur.is_zone_picker = a.is_zone_picker;
+                cur.max_slots = a.max_slots;
+                cur.stack_priority_ids = a.stack_priority_ids;
+                self.merge_failed_zones(&avoid);
+                if new_zone < 0 {
+                    self.zone_locked_sent = false;
+                    self.pending_pick_zone = -1;
+                    self.partner_seen_at = 0;
+                    self.invite_tries = 0;
+                    self.zone_tries = 0;
+                    if self.sub == TradeSub::ApproachPartner {
+                        self.set_sub(TradeSub::FindOrJoinZone, "Khu hẹn lỗi -> đổi khu mới".into(), now_ms);
+                    }
+                }
                 return;
             }
         }
         self.clear();
+        let avoid = a.avoid_zones.clone();
         let need_prep = a.pre_action == "withdraw_items" || a.pre_action == "store_items";
         let mmap = a.meet_map_id;
         let pre = a.pre_action.clone();
         self.active = Some(a);
+        self.merge_failed_zones(&avoid);
         self.assigned_at = now_ms;
         if need_prep {
             let lbl = if pre == "withdraw_items" {
@@ -184,7 +213,7 @@ impl TradeEngine {
         }
     }
 
-    pub fn on_zone_update(&mut self, sid: &str, map_id: u16, zone_id: i8, cur_zone: i8, now_ms: i64) {
+    pub fn on_zone_update(&mut self, sid: &str, map_id: u16, zone_id: i8, avoid_zones: &[i8], cur_zone: i8, now_ms: i64) {
         let Some(a) = self.active.as_mut() else { return };
         if !sid.is_empty() && sid != a.session_id {
             return;
@@ -194,8 +223,98 @@ impl TradeEngine {
         }
         a.meet_zone_id = zone_id;
         self.zone_tries = 0;
-        if self.sub == TradeSub::ApproachPartner && zone_id >= 0 && cur_zone != zone_id {
+        self.merge_failed_zones(avoid_zones);
+        if zone_id < 0 {
+            if avoid_zones.is_empty() && cur_zone >= 0 {
+                self.mark_failed_zone(cur_zone);
+            }
+            self.zone_locked_sent = false;
+            self.pending_pick_zone = -1;
+            self.partner_seen_at = 0;
+            self.invite_tries = 0;
+            if self.sub == TradeSub::ApproachPartner {
+                self.set_sub(TradeSub::FindOrJoinZone, "Khu hẹn lỗi -> đổi khu mới".into(), now_ms);
+            }
+        } else if self.sub == TradeSub::ApproachPartner && cur_zone != zone_id {
+            self.partner_seen_at = 0;
+            self.invite_tries = 0;
             self.set_sub(TradeSub::FindOrJoinZone, format!("Sang khu hẹn K{}", zone_id), now_ms);
+        }
+    }
+
+    pub fn on_server_notice(
+        &mut self,
+        notice: &str,
+        st: &mut SessionState,
+        profile: &TrainProfile,
+        world: &Arc<SharedWorld>,
+        now_ms: i64,
+        pkts: &mut Vec<Packet>,
+        out: &mut Vec<OutboundEvent>,
+    ) {
+        let f = crate::text::fold_vi(notice);
+        if f.is_empty() {
+            return;
+        }
+        let is_trade_wait = (f.contains("chuadu") && (f.contains("phut") || f.contains("giay")))
+            || (f.contains("online") && f.contains("phut"))
+            || (f.contains("giaodich") && (f.contains("giay") || f.contains("phut") || f.contains("sau")))
+            || (self.is_active()
+                && (f.contains("vuilongdoi") || f.contains("vuilongcho") || f.contains("haydoi"))
+                && (f.contains("giay") || f.contains("phut")));
+        if is_trade_wait {
+            let raw_n = crate::text::extract_first_number(&f).unwrap_or(15);
+            let wait_s = if f.contains("phut") {
+                (raw_n * 60).clamp(15, 125)
+            } else if f.contains("giay") {
+                raw_n.clamp(5, 125)
+            } else {
+                15
+            };
+            let until = now_ms + (wait_s as i64) * 1000;
+            if until > self.trade_blocked_until_ms {
+                self.trade_blocked_until_ms = until;
+            }
+            self.invite_tries = 0;
+            if self.assigned_at > 0 {
+                self.assigned_at = until;
+            }
+            if let Some(a) = self.active.as_ref() {
+                out.push(OutboundEvent::trade_progress(&a.session_id, "wait_cooldown", wait_s, vec![], 0, 0, 0, 0, 0, 0, 0, notice));
+            }
+            self.status = format!("Chờ server mở GD ({}s)...", wait_s);
+            return;
+        }
+        let is_bag_full = f.contains("khongduchochua")
+            || f.contains("hanhtrangday")
+            || (f.contains("doiphuong") && f.contains("day"));
+        if is_bag_full
+            && self.is_active()
+            && matches!(
+                self.sub,
+                TradeSub::ApproachPartner | TradeSub::PutItems | TradeSub::WaitLockAndVerify | TradeSub::WaitComplete
+            )
+        {
+            out.push(OutboundEvent::inventory_synced(st, profile, world, false, false, "trade_bag_full_notice"));
+            self.abort("Hành trang đối phương không đủ chỗ chứa", true, st, pkts, out);
+        }
+    }
+
+    pub fn reset_on_reconnect(&mut self) {
+        self.clear();
+        self.last_trade_finished_at = 0;
+        self.trade_blocked_until_ms = 0;
+    }
+
+    pub(super) fn mark_failed_zone(&mut self, zid: i8) {
+        if zid >= 0 && !self.failed_zones.contains(&zid) {
+            self.failed_zones.push(zid);
+        }
+    }
+
+    fn merge_failed_zones(&mut self, zones: &[i8]) {
+        for &z in zones {
+            self.mark_failed_zone(z);
         }
     }
 
@@ -230,7 +349,10 @@ impl TradeEngine {
         }
         let Some(a) = self.active.clone() else { return };
 
-        if self.assigned_at > 0 && now_ms - self.assigned_at > (a.timeout_sec.max(30) as i64) * 1000 {
+        if self.assigned_at > 0
+            && now_ms >= self.trade_blocked_until_ms
+            && now_ms - self.assigned_at > (a.timeout_sec.max(30) as i64) * 1000
+        {
             self.abort(&format!("Quá hạn phiên GD ({}s)", a.timeout_sec), true, st, pkts, out);
             return;
         }
@@ -243,6 +365,7 @@ impl TradeEngine {
                 return;
             }
             self.panel_opened_at = now_ms;
+            self.invite_tries = 0;
             self.sent_lock = false;
             self.sent_confirm = false;
             self.put_cursor = 0;
@@ -253,7 +376,13 @@ impl TradeEngine {
             out.push(OutboundEvent::trade_progress(&a.session_id, "accepted", 0, vec![], 0, 0, 0, 0, 0, 0, 0, ""));
             if a.is_giver() {
                 let cap = a.max_slots.clamp(1, MAX_TRADE_SLOTS);
-                self.put_slots = find_matched_bag_slots(&st.bag, &a.target_item_ids, &st.trade.rejected_slots, cap);
+                self.put_slots = find_matched_bag_slots_prioritized(
+                    &st.bag,
+                    &a.target_item_ids,
+                    &a.stack_priority_ids,
+                    &st.trade.rejected_slots,
+                    cap,
+                );
                 if self.put_slots.is_empty() {
                     self.abort("Không còn Túi NR Băng hợp lệ trong hành trang", true, st, pkts, out);
                     return;
@@ -444,6 +573,7 @@ impl TradeEngine {
         } else {
             out.push(OutboundEvent::trade_progress(&a.session_id, "cancelled", 0, vec![], 0, 0, 0, 0, 0, 0, 0, "Không đổi tồn kho sau GD"));
         }
+        self.last_trade_finished_at = now_ms;
         self.clear();
     }
 
@@ -479,10 +609,14 @@ impl TradeEngine {
         self.chest_skip_slots.clear();
         self.chest_last_slot = -1;
         self.chest_slot_tries = 0;
+        self.chest_pending_slot = -1;
+        self.chest_pending_since = 0;
         self.zone_sw_at = 0;
         self.grounded_at = 0;
         self.pending_pick_zone = -1;
         self.partner_seen_at = 0;
+        self.failed_zones.clear();
+        self.invite_tries = 0;
         self.sent_arrived = false;
         self.sent_invited = false;
         self.sent_lock = false;

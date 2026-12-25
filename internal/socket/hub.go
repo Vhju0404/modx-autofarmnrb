@@ -128,6 +128,7 @@ type InventorySyncedPayload struct {
 	BagFree         int               `json:"bag_free"`
 	BoxFree         int               `json:"box_free"`
 	MatchedItems    []model.ItemCount `json:"matched_items,omitempty"`
+	BagStackableIDs []int             `json:"bag_stackable_ids,omitempty"`
 	StorageFull     bool              `json:"storage_full"`
 	BagBlockedFull  bool              `json:"bag_blocked_full"`
 	ReadyToSleep    bool              `json:"ready_to_sleep"`

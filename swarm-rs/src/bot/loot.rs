@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::bot::combat::{should_pick_ground_item, step_move_bounded, step_tdlt_blink};
+use crate::bot::combat::{should_pick_ground_item, step_tdlt_blink};
+use crate::bot::mob_watchdog::step_combat_move_bfs;
 use crate::bot::profile::TrainProfile;
 use crate::bot::stats::TrainStatsTracker;
 use crate::proto::codec::Packet;
@@ -70,7 +71,7 @@ impl LootPicker {
         dx: i16,
         dy: i16,
         is_rare: bool,
-        _tdlt_active: bool,
+        tdlt_active: bool,
         _prev_attempts: u8,
     ) -> LootStepKind {
         if dx <= MELEE_PICK_RANGE_PX && dy <= MELEE_PICK_RANGE_PX {
@@ -79,7 +80,11 @@ impl LootPicker {
         if is_rare {
             return LootStepKind::MovedToItem;
         }
-        // Đồ thường (vàng/ngọc/đồ trắng): nhặt tại chỗ chuẩn auto-up-sm-pro, KHÔNG ngắt combat chạy đi nhặt!
+        // Không TĐLT (farm chay): đồ thường ngoài tầm <= 36px thì bỏ qua, cấm gửi pickItem xa bị server từ chối gây giật!
+        if !tdlt_active {
+            return LootStepKind::None;
+        }
+        // Có TĐLT: hút đồ thường tại chỗ chuẩn auto-up-sm-pro, KHÔNG ngắt combat chạy đi nhặt!
         LootStepKind::Picked
     }
 
@@ -134,7 +139,7 @@ impl LootPicker {
         let normal_max_dist = if tdlt_active {
             if has_mob_in_range { 180 } else { 10_000 }
         } else {
-            120
+            MELEE_PICK_RANGE_PX as i32
         };
         let rare_max_dist = 10_000i32;
 
@@ -156,6 +161,11 @@ impl LootPicker {
             if consumes_slot && (free_slots == 0 || (free_slots <= reserve_slots && !is_rare)) {
                 continue;
             }
+            if !is_rare && !tdlt_active
+                && ((st.cx - it.x).abs() > MELEE_PICK_RANGE_PX || (st.cy - it.y).abs() > MELEE_PICK_RANGE_PX)
+            {
+                continue;
+            }
             let dist = (st.cx - it.x).abs() as i32 + (st.cy - it.y).abs() as i32;
             let limit = if is_rare {
                 rare_max_dist
@@ -164,7 +174,9 @@ impl LootPicker {
             } else {
                 normal_max_dist
             };
-            if dist > limit {
+            if !is_rare && !tdlt_active {
+                // Đã khóa chuẩn <= 36px theo trục X/Y bên trên (chống từ chối xa khi farm chay)
+            } else if dist > limit {
                 continue;
             }
             let replace = match &best {
@@ -185,6 +197,9 @@ impl LootPicker {
         let dy = (st.cy - iy).abs();
         let prev_attempts = self.pick_attempts.get(&imid).copied().unwrap_or(0);
         let decision = Self::decide_action_for_item(dx, dy, is_rare, tdlt_active, prev_attempts);
+        if decision == LootStepKind::None {
+            return (LootStepKind::None, confirmed_rare);
+        }
 
         if decision == LootStepKind::MovedToItem {
             // Chỉ áp sát cho đồ HIẾM với cận trên cứng (2.5s / 4 nhịp) — tuyệt đối không bao giờ treo ở "Áp sát nhặt đồ"!
@@ -199,7 +214,7 @@ impl LootPicker {
             let moved = if tdlt_active {
                 step_tdlt_blink(st, last_move_ms, ix, iy, snap, now_ms, out_pkts)
             } else {
-                step_move_bounded(st, last_move_ms, ix, iy, 108, snap, now_ms, out_pkts)
+                step_combat_move_bfs(st, last_move_ms, ix, iy, snap, now_ms, out_pkts)
             };
             if moved {
                 self.move_attempts.insert(imid, cur_mv.saturating_add(1));
@@ -292,5 +307,13 @@ mod tests {
         assert!(r4.is_some());
         let (_, r5) = picker.try_step(&mut st, &p, &world, &mut stats, &mut last_move, true, false, 5500, &mut out);
         assert!(r5.is_none(), "must emit loot_rare at most once per item_map_id");
+    }
+
+    #[test]
+    fn non_tdlt_normal_loot_requires_melee_36px_and_skips_far_items() {
+        assert_eq!(LootPicker::decide_action_for_item(60, 0, false, false, 0), LootStepKind::None);
+        assert_eq!(LootPicker::decide_action_for_item(36, 36, false, false, 0), LootStepKind::Picked);
+        assert_eq!(LootPicker::decide_action_for_item(120, 0, true, false, 0), LootStepKind::MovedToItem);
+        assert_eq!(LootPicker::decide_action_for_item(60, 0, false, true, 0), LootStepKind::Picked);
     }
 }

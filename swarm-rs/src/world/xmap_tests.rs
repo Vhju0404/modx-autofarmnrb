@@ -77,20 +77,20 @@ fn karin_drop_threshold_blocks_pillar_and_tdlt_blinks_instantly() {
     assert_eq!((st.cx, st.cy), (1180, 336));
     assert_eq!(out.len(), 1);
 
-    // Không có TĐLT & chưa RESET_POINT -> Mod PC 3-shot direct portal teleport; dính 1 RESET_POINT tự lùi về bounded hop!
+    // Không có TĐLT: luôn đi bộ/lướt BFS từng bước <= 96px (cấm nhảy vọt cả map gây RESET_POINT kẹt map)!
     let mut st2 = SessionState::default();
     st2.map_id = 68;
     st2.cx = 80;
     st2.cy = 336;
     let mut out2 = Vec::new();
-    assert!(fast_nav_move_to(&mut st2, 1180, 336, false, 116, 10_000, &mut out2));
-    assert_eq!((st2.cx, st2.cy), (1180, 336));
-    assert_eq!(out2.len(), 3);
+    assert!(!fast_nav_move_to(&mut st2, 1180, 336, false, 116, 10_000, &mut out2));
+    assert_eq!(st2.cx, 176);
+    assert_eq!(out2.len(), 1);
     st2.cx = 80;
     st2.reset_point_count = 1;
     out2.clear();
-    assert!(!fast_nav_move_to(&mut st2, 1180, 336, false, 116, 10_000, &mut out2));
-    assert_eq!(st2.cx, 196);
+    assert!(!fast_nav_move_to(&mut st2, 1180, 336, false, 64, 10_000, &mut out2));
+    assert_eq!(st2.cx, 144);
     assert_eq!(out2.len(), 1);
 }
 
@@ -223,4 +223,49 @@ fn in_world_map_template_load_does_not_drop_has_entered_world() {
     assert!(!st.in_world(), "tick/combat still waits for map template finish");
     st.is_loading_map = false;
     assert!(st.in_world());
+}
+
+#[test]
+fn side_portal_ceiling_y24_descends_to_target_before_request_change_map() {
+    let graph = MapGraph::nro_default();
+    let world = SharedWorld::load(Path::new("."));
+    let mut st = SessionState::default();
+    st.map_id = 27;
+    st.gender = 1;
+    st.map_entered_ms = 1000;
+    let w = 75usize;
+    let h = 18usize;
+    let mut tiles = vec![0i32; w * h];
+    for x in 0..w {
+        tiles[14 * w + x] = 2; // T_TOP floor at y=336
+    }
+    st.map_grid = Some(Arc::new(MapGrid { tmw: w as u16, tmh: h as u16, maps: vec![0; w * h] }));
+    st.tile_types = tiles;
+    st.waypoints.push(crate::state::Waypoint {
+        min_x: 1752,
+        min_y: 0,
+        max_x: 1800,
+        max_y: 336,
+        is_enter: false,
+        is_offline: false,
+        name: "Rừng dương xỉ".into(),
+    });
+    st.cx = 1764;
+    st.cy = 24; // Floating at sky ceiling inside wp box
+
+    let mut nav = Navigator::default();
+    nav.goto(28, 27);
+    let pkts1 = nav.tick(&mut st, &graph, &world, 2000);
+    assert!(pkts1.iter().all(|p| p.cmd != -23), "must NOT send request_change_map while floating at y=24 far from ty=168");
+    assert!(st.cy > 24, "must descend toward portal target Y");
+    // Step again until aligned near ty=168 -> fires request_change_map (-23)
+    let mut fired = false;
+    for step in 1..=6 {
+        let pkts = nav.tick(&mut st, &graph, &world, 2000 + step * 200);
+        if pkts.iter().any(|p| p.cmd == -23) {
+            fired = true;
+            break;
+        }
+    }
+    assert!(fired, "must fire request_change_map once descended to target Y");
 }

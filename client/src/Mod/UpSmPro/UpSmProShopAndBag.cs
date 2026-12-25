@@ -127,6 +127,7 @@ namespace Mod.UpSmPro
         {
             shopOpened = false;
             sellPendingIdx = -1;
+            ResetPendingSell();
             ResetPendingDrop();
             lastTdltBuySentAtMs = 0;
             tdltAttemptStartAtMs = 0;
@@ -249,6 +250,12 @@ namespace Mod.UpSmPro
                 BlacklistUndroppable(pendingDropSlot, pendingDropTemplateId, nowMs);
                 ResetPendingDrop();
             }
+            if (pendingSellSlot >= 0 && IsSellRejectedMessage(text))
+            {
+                BlacklistUnsellable(pendingSellSlot, pendingSellTemplateId, nowMs);
+                ResetPendingSell();
+                sellPendingIdx = -1;
+            }
             if (!UpSmProKilisZone.IsShopBlockedMessage(text)) return;
             if (tdltAttemptStartAtMs > 0 && lastTdltBuySentAtMs > 0)
             {
@@ -323,7 +330,9 @@ namespace Mod.UpSmPro
 
         public void TickPassiveUtilities(Char me, UpSmProConfig cfg, long lastMapLoadAtMs, long nowMs)
         {
-            if (me == null || GameOps.IsDead) return;
+            if (me == null) return;
+            EnsureLoginBagBaseline(me);
+            if (GameOps.IsDead) return;
 
             // 1. Ăn Nho khi thể lực thấp
             if (cfg.AutoEatGrape && me.cMaxStamina > 0 && nowMs - lastGrapeAtMs >= 3000L)
@@ -420,6 +429,7 @@ namespace Mod.UpSmPro
         public BagShopTask DetectPendingTask(Char me, UpSmProConfig cfg, bool tdltActive, long nowMs)
         {
             if (me == null) return BagShopTask.None;
+            EnsureLoginBagBaseline(me);
 
             // Dùng TĐLT còn phút trong túi (bỏ qua #521 đã về 0 phút -> đi Santa mua nạp thêm phút!)
             if (tdltActive)
@@ -458,7 +468,7 @@ namespace Mod.UpSmPro
             if (cfg.AutoStoreHouse && GameOps.FreeBagSlots() < minFree && FindStorableBagIndex(me, cfg) >= 0)
                 return BagShopTask.StoreHomeChest;
 
-            if (cfg.AutoSellTrash && GameOps.FreeBagSlots() < minFree && FindTrashBagIndex(me, cfg) >= 0)
+            if (cfg.AutoSellTrash && GameOps.FreeBagSlots() < minFree && FindNextTrashBagIndex(me, cfg, nowMs) >= 0)
                 return BagShopTask.SellTrash;
 
             return BagShopTask.None;
@@ -654,6 +664,33 @@ namespace Mod.UpSmPro
         private bool StepSellTrashAtSanta(Char me, UpSmProConfig cfg, long nowMs, out string statusText)
         {
             statusText = "Bán rác hành trang";
+            EnsureLoginBagBaseline(me);
+            if (!cfg.AutoSellTrash) { ResetShopState(hidePanels: true); return true; }
+            Item[] bag = me?.arrItemBag;
+            if (pendingSellSlot >= 0)
+            {
+                Item cur = (bag != null && pendingSellSlot < bag.Length) ? bag[pendingSellSlot] : null;
+                bool goneOrShrunk = cur?.template == null
+                    || cur.template.id != pendingSellTemplateId
+                    || cur.quantity < pendingSellQty;
+                if (goneOrShrunk)
+                {
+                    ResetPendingSell();
+                    sellPendingIdx = -1;
+                }
+                else if (nowMs - pendingSellSentAtMs >= SellConfirmTimeoutMs)
+                {
+                    BlacklistUnsellable(pendingSellSlot, pendingSellTemplateId, nowMs);
+                    ResetPendingSell();
+                    sellPendingIdx = -1;
+                }
+            }
+            int minFree = System.Math.Max(2, cfg.NrbMinFreeBagSlots);
+            if (pendingSellSlot < 0 && GameOps.FreeBagSlots() >= minFree)
+            {
+                ResetShopState(hidePanels: true);
+                return true;
+            }
             if (TileMap.mapID != SantaMapId)
             {
                 ResetShopState();
@@ -662,22 +699,32 @@ namespace Mod.UpSmPro
             }
             if (nowMs - lastShopActionAtMs < 600L) return false;
 
-            if (sellPendingIdx >= 0)
+            if (sellPendingIdx >= 0 && pendingSellSlot == sellPendingIdx && !pendingSellConfirmed)
             {
                 lastShopActionAtMs = nowMs;
+                pendingSellConfirmed = true;
+                pendingSellSentAtMs = nowMs;
                 Service.gI().saleItem(1, 1, (short)sellPendingIdx);
                 sellPendingIdx = -1;
                 return false;
             }
+            if (pendingSellSlot >= 0) return false;
 
-            int idx = FindTrashBagIndex(me, cfg);
+            int idx = FindNextTrashBagIndex(me, cfg, nowMs);
             if (idx < 0) { ResetShopState(hidePanels: true); return true; }
 
             if (shopOpened)
             {
+                Item target = (bag != null && idx < bag.Length) ? bag[idx] : null;
+                if (target?.template == null) return false;
                 lastShopActionAtMs = nowMs;
-                Service.gI().saleItem(0, 1, (short)idx);
+                pendingSellSlot = idx;
+                pendingSellTemplateId = target.template.id;
+                pendingSellQty = target.quantity;
+                pendingSellSentAtMs = nowMs;
+                pendingSellConfirmed = false;
                 sellPendingIdx = idx;
+                Service.gI().saleItem(0, 1, (short)idx);
                 return false;
             }
 

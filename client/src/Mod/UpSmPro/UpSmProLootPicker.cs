@@ -80,7 +80,8 @@ namespace Mod.UpSmPro
                 return LootStepKind.Picked;
             if (isRare)
                 return LootStepKind.MovedToItem;
-            return LootStepKind.Picked;
+            // Khi không có TĐLT: không bắn pickItem từ xa (>36px) gây từ chối & giật giật
+            return tdltActive ? LootStepKind.Picked : LootStepKind.None;
         }
 
         /// <summary>Xác nhận item hiếm vừa nhặt đã biến mất khỏi danh sách đất -> chỉ trả tên ĐÚNG 1 lần.</summary>
@@ -156,7 +157,7 @@ namespace Mod.UpSmPro
 
             int freeSlots = GameOps.FreeBagSlots();
             int reserveSlots = System.Math.Max(1, cfg?.NrbMinFreeBagSlots ?? 2);
-            int normalMaxDist = tdltActive ? (hasMobInRange ? 180 : 10_000) : 120;
+            int normalMaxDist = tdltActive ? (hasMobInRange ? 180 : 10_000) : MeleePickRangePx;
             const int rareMaxDist = 10_000;
 
             ItemMap best = null;
@@ -172,7 +173,10 @@ namespace Mod.UpSmPro
                 if (!UpSmProCombatHelper.ShouldPickItemMap(it, cfg, out bool isRare, out bool isGem, out bool consumesSlot)) continue;
                 if (consumesSlot && (freeSlots == 0 || (freeSlots <= reserveSlots && !isRare))) continue;
 
-                int dist = System.Math.Abs(me.cx - it.x) + System.Math.Abs(me.cy - it.y);
+                int dxIt = System.Math.Abs(me.cx - it.x);
+                int dyIt = System.Math.Abs(me.cy - it.y);
+                if (!isRare && !tdltActive && (dxIt > MeleePickRangePx || dyIt > MeleePickRangePx)) continue;
+                int dist = dxIt + dyIt;
                 int limit = isRare ? rareMaxDist : (isGem && tdltActive ? 10_000 : normalMaxDist);
                 if (dist > limit) continue;
 
@@ -186,6 +190,7 @@ namespace Mod.UpSmPro
             int dy = System.Math.Abs(me.cy - best.y);
             LootStepKind decision = DecideActionForItem(dx, dy, bestRare, tdltActive, GetAttempts(best.itemMapID));
 
+            if (decision == LootStepKind.None) return LootStepKind.None;
             if (decision == LootStepKind.MovedToItem)
             {
                 // Chỉ chạy áp sát cho đồ HIẾM (NRB/TV) với cận trên cứng (2.5s / 4 nhịp) — tuyệt đối không bao giờ treo ở "Áp sát nhặt đồ"!

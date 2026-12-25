@@ -110,7 +110,7 @@ pub enum HubCommand {
     CaptureGoback,
     CaptchaAnswer(String),
     TradeAssign(TradeAssignment),
-    TradeZoneUpdate { session_id: String, meet_map_id: u16, meet_zone_id: i8 },
+    TradeZoneUpdate { session_id: String, meet_map_id: u16, meet_zone_id: i8, avoid_zones: Vec<i8> },
     TradeCancel { session_id: String, reason: String },
     PostTradeAction { action: String, reason: String },
     SyncInventory { reason: String },
@@ -213,6 +213,8 @@ struct InventorySyncedBody<'a> {
     bag_free: usize,
     box_free: usize,
     matched_items: &'a [ItemCountWire],
+    #[serde(skip_serializing_if = "<[i16]>::is_empty")]
+    bag_stackable_ids: &'a [i16],
     storage_full: bool,
     bag_blocked_full: bool,
     ready_to_sleep: bool,
@@ -437,12 +439,13 @@ impl HubBridge {
                 OutboundEvent::InventorySynced {
                     char_id, char_name, bag_matched_qty, bag_matched_slots,
                     box_matched_qty, box_matched_slots, bag_free, box_free,
-                    matched_items, storage_full, bag_blocked_full, ready_to_sleep, reason,
+                    matched_items, bag_stackable_ids, storage_full, bag_blocked_full, ready_to_sleep, reason,
                 } => {
                     self.emit("inventory_synced", InventorySyncedBody {
                         char_id, char_name: &char_name, bag_matched_qty, bag_matched_slots,
                         box_matched_qty, box_matched_slots, bag_free, box_free,
-                        matched_items: &matched_items, storage_full, bag_blocked_full,
+                        matched_items: &matched_items, bag_stackable_ids: &bag_stackable_ids,
+                        storage_full, bag_blocked_full,
                         ready_to_sleep, reason: &reason,
                     });
                 }
@@ -522,6 +525,9 @@ fn parse_server_cmd(line: &str) -> Option<HubCommand> {
             session_id: raw.data.get("session_id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             meet_map_id: raw.data.get("meet_map_id").and_then(|v| v.as_u64()).unwrap_or(5) as u16,
             meet_zone_id: raw.data.get("meet_zone_id").and_then(|v| v.as_i64()).unwrap_or(-1) as i8,
+            avoid_zones: raw.data.get("avoid_zones").and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_i64()).filter(|&x| (0..=99).contains(&x)).map(|x| x as i8).collect())
+                .unwrap_or_default(),
         }),
         "trade_cancel" => Some(HubCommand::TradeCancel {
             session_id: raw.data.get("session_id").and_then(|v| v.as_str()).unwrap_or("").to_string(),

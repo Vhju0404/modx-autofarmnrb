@@ -318,6 +318,10 @@ impl MapGraph {
         }
     }
 
+    pub fn outgoing_count(&self, from_map: u16) -> usize {
+        self.adj.get(&from_map).map(|v| v.len()).unwrap_or(0)
+    }
+
     pub fn find_path(
         &self,
         start: u16,

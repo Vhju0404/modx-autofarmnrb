@@ -29,8 +29,10 @@ pub struct ItemTemplateMeta {
     pub item_type: i8, // 0=ao,1=quan,2=gang,3=giay,4=rada,6=dau,12=ngoc...
     pub gender: i8,
     pub name: String,
+    pub level: i8,
     pub str_require: i32,
     pub icon_id: i16,
+    pub is_up_to_up: bool,
 }
 
 #[allow(dead_code)]
@@ -256,6 +258,17 @@ impl SharedWorld {
             .unwrap_or_else(|_| vec![0; grid.maps.len()])
     }
 
+    pub fn has_any_item_meta(&self) -> bool {
+        self.meta.read().map(|m| !m.items.is_empty()).unwrap_or(false)
+    }
+
+    pub fn item_meta(&self, tpl_id: i16) -> Option<ItemTemplateMeta> {
+        self.meta
+            .read()
+            .ok()
+            .and_then(|m| m.items.get(&tpl_id).cloned())
+    }
+
     pub fn item_name(&self, tpl_id: i16) -> String {
         self.meta
             .read()
@@ -278,6 +291,14 @@ impl SharedWorld {
             .ok()
             .and_then(|m| m.items.get(&tpl_id).map(|t| t.icon_id))
             .unwrap_or(-1)
+    }
+
+    pub fn item_is_stackable(&self, tpl_id: i16) -> bool {
+        self.meta
+            .read()
+            .ok()
+            .and_then(|m| m.items.get(&tpl_id).map(|t| t.is_up_to_up))
+            .unwrap_or(false)
     }
 
     pub fn mob_name(&self, tpl_id: i16) -> String {

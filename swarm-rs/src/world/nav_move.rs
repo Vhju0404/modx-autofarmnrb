@@ -22,9 +22,9 @@ pub fn fast_nav_move_to(
     let rp_cool = st.last_reset_point_ms == 0 || now_ms - st.last_reset_point_ms >= 8_000;
     let tdlt_ok = st.has_item_time(ICON_TDLT_BUFF, now_ms) && st.reset_point_count < 2 && rp_cool;
     let air = is_air_map(st.map_id);
-    let direct_non_tdlt_ok = !tdlt_ok && st.reset_point_count == 0 && !air && rp_cool;
-    if !tdlt_ok && !direct_non_tdlt_ok {
-        return teleport_to_capped(st, dst_x, dst_y, snap_floor, max_hop_px, out);
+    // Không có TĐLT: luôn đi bộ/lướt BFS từng bước <= 96px để tránh RESET_POINT kẹt map liên hoàn.
+    if !tdlt_ok {
+        return teleport_to_capped(st, dst_x, dst_y, snap_floor, max_hop_px.min(96), out);
     }
     let max_w = st.map_grid.as_ref().map(|g| (g.pxw() - 2).max(20)).unwrap_or(2000);
     let max_h = st.map_grid.as_ref().map(|g| (g.pxh() - 2).max(20)).unwrap_or(1000);
@@ -49,13 +49,6 @@ pub fn fast_nav_move_to(
         .map(|g| g.tile_type_at_pixel(&st.tile_types, tx, ty) == 0)
         .unwrap_or(false);
     out.push(tx::char_move(on_air, tx, Some(ty)));
-    if direct_non_tdlt_ok {
-        let bump_y = (ty + 1).min(max_h);
-        if bump_y != ty {
-            out.push(tx::char_move(on_air, tx, Some(bump_y)));
-            out.push(tx::char_move(on_air, tx, Some(ty)));
-        }
-    }
     true
 }
 

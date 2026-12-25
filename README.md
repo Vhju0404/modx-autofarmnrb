@@ -1,20 +1,29 @@
-# MOD X · H TEAM — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.1
+# MOD X · H TEAM — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.4
 
 Tool chuyên dụng farm **Túi Ngọc Rồng Sao Băng / Bộ Ngọc Rồng Băng (tối đa 2 túi/ngày/acc)** trên nền farm siêu tốc & tự động gom toàn bộ túi về **1 Acc Nhận** cùng Server. 100% Clean-Room, mã nguồn mở, 0% Keylog.
 
+## Điểm mới v1.0.4
+- **Vá Nóng P0 An Toàn Hành Trang (Chặn Tuyệt Đối Bán Nhầm Trang Bị):** Tắt mặc định `Tự bán rác trắng` (`auto_sell_trash = false`, tự động tắt khi nâng cấp từ bản cũ `v1.0.0–v1.0.3` mà vẫn giữ nguyên lựa chọn nếu người dùng tự bật lại ở `v1.0.4`).
+- **Login Baseline Bag Guard + Bộ Lọc Trắng SSOT (Rust & C# 1-1):** Tự chụp danh sách toàn bộ trang bị có sẵn trong hành trang lúc đăng nhập để bảo vệ tuyệt đối (kể cả trang bị trắng 0 sao như `Áo vàng Goku`), khóa cứng Đồ Thần Linh / Hủy Diệt / Thiên Sứ / Quần đi biển / đồ đã nâng cấp (`[+1..+8]`) / đồ đã ép sao / đồ SKH (cả các set mới) / đồ khóa không giao dịch, chỉ bán rác trắng mới rớt thêm trong phiên, tự dừng ngay khi đủ ô trống nhận NRB và blacklist ô không bán được chống kẹt Santa.
+- **Nâng Cấp Lõi Farm Thông Minh Chuẩn Up SM Pro v2.6.2 (Rust & C# 1-1):** Cân bằng AIMD Auto-Tuner v2 (`+28ms`, tách riêng đòn thừa vào xác quái, cửa sổ trượt 10 đòn), đánh quái bay chuẩn tọa độ (`FlyMeleeRangeY=20`, lơ lửng đứng lệch `±20px` + giữ trên không `±4px/2.5s`, tự thả đứng im TĐLT khi quái ngoài tầm, blacklist 10s sau 3 miss), chốt mặc định `TĐLT Đứng im` (`tele_to_mob_tdlt = false`), chống `RESET_POINT` 15s + nghỉ 350ms, ưu tiên dứt điểm quái 1 HP / đã mất máu, đổi khu tránh K0.
+- **Khắc Phục Triệt Để Kẹt `GD: MEET_NAV` & Tối Ưu Giao Dịch Gom (Chuẩn Auto Gom VP v1.0.4):** Đồng bộ `avoid_zones` 2 chiều khi gặp ghost-zone / lag ẩn NV (tự reset `zone_locked_sent`, thoát `ApproachPartner` chọn khu mới sạch), nhận thông báo chờ 2 phút đăng nhập server (`wait_cooldown` tự nới deadline), chống yo-yo tọa độ trời `y <= 24`, rút/cất rương theo ACK thật 2.5s không bỏ sót ô 0, ưu tiên stack cùng ID tránh bóp 1 ô/lượt.
+- **Vá Lỗi Tự Vứt Item Theo ID (`0..9999`):** Hỗ trợ đầy đủ cả `ID 0` (`Áo vải 3 lỗ`) trên cả 4 tầng UI / Go / Rust / C#, tự tick bật `🗑 Tự vứt item theo ID` khi người dùng nhập ID, cho phép vứt đúng ID rác trắng người dùng chủ động cấu hình (kể cả đang có sẵn lúc đăng nhập) mà vẫn giữ chặt khóa bảo vệ Thần Linh / Hủy Diệt / Thiên Sứ / SKH / `+cấp` / sao ép / Porata / Thỏi Vàng / TĐLT / Túi & bộ NRB.
+
+## Điểm mới v1.0.3
+- **Vá Triệt Để Kẹt Map & Kẹt Quái Khi Farm Chay (Không TĐLT):** Bỏ hoàn toàn bước nhảy dài qua map không có TĐLT gây `RESET_POINT` lặp (cả C# lẫn Rust chuyển sang đi bộ/lướt BFS theo lưới địa hình `<= 96px`), cấm phạt cổng duy nhất trên map một chiều, dùng BFS TileGrid khi áp sát quái ở chế độ Up Chay + tự động tạm bỏ qua quái kẹt địa hình 12s (`MobWatchdog`).
+- **Tính Năng Không Nhặt Vật Phẩm Theo ID (Chuẩn Mod DP):** Thêm ô **🚫 ID Không Nhặt** ngay mục 6 tab **⚔️ Map & Farm Nhanh**, đi kèm nút 1-chạm trong **🎒 Hành Trang Live** & preset rác bãi (đá nâng cấp, sao pha lê, vàng, đồ trắng...); ưu tiên lọc chặn trước cả `Nhặt tất cả` / `Nhặt vàng` nhưng **luôn khóa cứng bảo vệ Túi NRB (`1958`) và bộ Ngọc Rồng Băng (`925..931`)**.
+- **Hết Giật Khung Khi Vừa Pem Vừa Nhặt:** Siết tầm nhặt đồ thường ở chế độ Up Chay chuẩn `<= 36px` (không gửi lệnh nhặt xa bị server từ chối lặp) và tách riêng tick nhặt đồ với tick di chuyển (`charMove`) để pem quái mượt ổn định.
+
 ## Điểm nổi bật
-- **Chạy mượt từ Win 7 / Windows Server 2012 / 2012 R2+ tới Win 10/11:** QLTK viết bằng Go 1.20.14 (`http://127.0.0.1:20349`) + Engine chạy ẩn Rust IOCP (`msvcrt.dll`, ~1 MB RAM/acc · 0% GPU) + Client hiện tab `.NET 10` Win32 (0 Unity).
-- **Chọn / rải map & farm siêu nhanh:** hỗ trợ gán chung 1 map hoặc rải mỗi acc 1 map, chia khu đều, mở khóa khu tự tách khu (`KAuto`), đổi khu trống khi hết quái, Next map 127 map chuẩn Mod PC (Nappa 3-shot, bỏ tàu vũ trụ 0 ngọc + Capsule), TĐLT Blink hoặc Up Chay, AIMD Auto-Tuner, Goback & chỉnh luồng / kích thước tab ngay ở màn hình chính.
-- **⚔️ Hội đồng diệt Boss cùng map (tùy chọn):** khi nhiều acc cùng farm chung 1 map, bật tính năng này để **acc nào gặp Boss trong khu thì cả dàn cùng map tự dồn sang đánh hẹo Boss**, ưu tiên lần lượt **từ acc đầu đến acc cuối**, xong Boss tự tách trả từng acc về khu riêng farm tiếp (tắt mặc định = né Boss sang khu vắng như bình thường).
-- **Combo 27 Skill & Hiện ID Vật Phẩm Live:** tick trực tiếp kỹ năng thật trên acc hoặc bảng 27 skill; tự hiện danh sách **#ID + Tên vật phẩm đang có trong Hành Trang** các acc chạy ngay tại mục 6 (kèm preset rác bãi & hiện `ID:` ngay khi soi đồ trong game), bấm 1 chạm để thêm vào Tự vứt / Tự dùng / Nhặt thêm (khóa cứng bảo vệ đồ NRB/SKH/TV/TĐLT/Porata).
-- **Đếm & thống kê chuẩn theo ngày:** đếm số quái giết hôm nay, số túi nhận hôm nay (`0/2`), tổng túi trong Hành trang + Rương, số túi đã gom, số viên NRB `1–7★`, tự chừa ô trống hành trang để không bị mất túi, tự reset ngày lúc `04:00` hoặc khi phát hiện bảo trì.
-- **Khóa bảo vệ tuyệt đối:** mặc định ID `1958` (*Túi ngọc rồng băng*) + tự đọc tên vật phẩm live từ server nếu sự kiện thêm ID túi mới; khóa cứng chống vứt/bán/tự mở túi và bảo vệ trọn bộ Ngọc Rồng Băng `925..931`.
-- **Auto Gom Túi về 1 Acc Nhận an toàn 3 lớp:** khóa cứng `CharID` Acc Nhận chống giao dịch nhầm, tự đánh thức Acc Nhận khi có acc xong `2/2` (hoặc bấm **Gom Ngay**), tự rút túi từ Rương acc Farm, tự cất túi vào Rương Acc Nhận, xong `2/2` + gom sạch thì dừng acc và tự xoay sang acc Farm kế tiếp.
-- **Tích hợp sẵn Captcha & Proxy:** tự giải Captcha qua `antibug.online` (hoặc API tùy chỉnh), hỗ trợ Proxy tĩnh HTTP/SOCKS5 fail-closed & FlashProxy xoay 0s, mã hóa tài khoản AES-256-GCM cục bộ, báo Telegram.
+- **Chạy mượt từ Win 7 / Windows Server 2012 / 2012 R2+ tới Win 10/11:** QLTK viết bằng Go 1.20.14 (`http://127.0.0.1:20349`) + Engine chạy ẩn Rust 1.77.2 IOCP (`msvcrt.dll`, ~1 MB RAM/acc · 0% GPU) + Client hiện tab `.NET 10` Win32 (0 Unity).
+- **Chọn / rải map & farm siêu nhanh:** Hỗ trợ gán chung 1 map hoặc rải mỗi acc 1 map, chia khu đều, mở khóa khu tự tách khu (`KAuto`), đổi khu trống khi hết quái, Next map 127 map chuẩn Mod PC (Nappa 3-shot, bỏ tàu vũ trụ 0 ngọc + Capsule), TĐLT Blink hoặc Up Chay mượt, AIMD Auto-Tuner & Goback.
+- **⚔️ Hội đồng diệt Boss cùng map (tùy chọn):** Khi nhiều acc cùng farm chung 1 map, bật tính năng này để cả dàn cùng map tự dồn sang đánh hẹo Boss rồi tự tách trả về khu riêng farm tiếp (tắt mặc định = né Boss sang khu vắng).
+- **Combo 27 Skill & Hiện ID Vật Phẩm Live:** Tick trực tiếp kỹ năng thật trên acc hoặc bảng 27 skill; bảng **🎒 Hành Trang Live** cho bấm 1 chạm vào **🚫 Không nhặt** / **🗑 Tự vứt** / **💊 Tự dùng** / **🧲 Nhặt thêm**.
+- **Auto Gom Túi về 1 Acc Nhận an toàn 3 lớp:** Khóa cứng `CharID` Acc Nhận chống giao dịch nhầm, tự đánh thức Acc Nhận khi có acc xong `2/2` (hoặc bấm **Gom Ngay**), tự rút/cất Rương, xong `2/2` + gom sạch tự dừng xoay acc Farm kế tiếp.
+- **Tích hợp sẵn Captcha & Proxy:** Tự giải Captcha + phản hồi chất lượng AI, hỗ trợ Proxy tĩnh HTTP/SOCKS5 fail-closed & FlashProxy xoay 0s, mã hóa tài khoản AES-256-GCM cục bộ, báo Telegram.
 
 ## Khởi chạy nhanh
 1. Giải nén toàn bộ file ZIP ra một thư mục riêng (ví dụ `C:\ModX_AutoFarmNRB\`) — không chạy trực tiếp trong WinRAR.
 2. Mở `ModX_HTeam_AutoFarmNRB.exe` — Web QLTK tự mở tại `http://127.0.0.1:20349`.
 3. Thêm tài khoản (`+ Thêm Acc` hoặc `📥 Nhập Nhiều`), đặt **1 acc làm Acc Nhận** (`📦 Đặt Nhận`) cho mỗi Server cần gom.
-4. Chọn Map Farm (`🗺 Gán / Rải Map` hoặc tab `⚔️ Map & Farm Nhanh`), bật **⚔️ Hội đồng diệt Boss cùng map** nếu muốn cả dàn cùng map dồn vào dọn Boss, và kiểm tra cấu hình gom ở tab `📦 Auto Gom Túi`.
-5. Bấm `👻 Chạy Ẩn` (khuyên dùng trên VPS Win 2012+ ~1 MB/acc) hoặc `👁 Chạy Hiện` (Win 10/11).
+4. Chọn Map Farm (`🗺 Gán / Rải Map` hoặc tab `⚔️ Map & Farm Nhanh`), chọn TĐLT hoặc Up Chay, thêm **🚫 ID Không Nhặt** nếu muốn lọc rác bãi → bấm `👻 Chạy Ẩn` (khuyên dùng trên VPS Win 2012+ ~1 MB/acc) hoặc `👁 Chạy Hiện` (Win 10/11).

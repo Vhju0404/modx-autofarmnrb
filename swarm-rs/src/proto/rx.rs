@@ -62,7 +62,12 @@ fn dispatch_inner(
                 maybe_send_client_ok(st, replies);
             }
         }
-        -82 => parse_tile_set(&mut rd, world)?,
+        -82 => {
+            parse_tile_set(&mut rd, world)?;
+            if let Some(grid) = st.map_grid.as_ref() {
+                st.tile_types = world.build_tile_types(st.tile_id, grid);
+            }
+        }
         0 => {
             let n = rd.read_u8()? as usize;
             st.choose_chars.clear();
@@ -377,8 +382,7 @@ fn dispatch_inner(
             st.cy = ry;
             st.cx_send = rx;
             st.cy_send = ry;
-            st.reset_point_count += 1;
-            st.last_reset_point_ms = now_ms;
+            st.record_reset_point(now_ms);
         }
         38 => {
             let npc_id = rd.read_i16()?;
@@ -513,8 +517,12 @@ fn dispatch_inner(
                 let challenge = rd.read_utf().unwrap_or_default();
                 st.captcha_seq = st.captcha_seq.wrapping_add(1).max(1);
                 st.captcha = Some(CaptchaState { seq: st.captcha_seq, png_bytes: png, challenge });
+                st.captcha_feedback_event = None;
+            } else if sub == 1 {
+                st.captcha_feedback_event = Some(1);
             } else if sub == 2 {
                 st.captcha = None;
+                st.captcha_feedback_event = Some(2);
             }
         }
         -111 => replies.push(tx::image_source_ack()),
@@ -584,7 +592,7 @@ fn dispatch_inner(
                 st.last_exp_ms = now_ms;
                 st.last_power_seen = st.power;
                 // Chỉ dùng EXP làm ACK cho skill diện rộng không ghi mob_id; skill chỉ mục tiêu xác nhận thẳng qua -9/-12/45 (tránh MobMe làm nhiễu)
-                if st.last_attack_mob_ids.is_empty() && st.last_attack_sent_ms > 0 && now_ms - st.last_attack_sent_ms <= 650 {
+                if st.last_attack_mob_ids.is_empty() && st.last_attack_sent_ms > 0 && now_ms - st.last_attack_sent_ms <= 800 {
                     st.last_hit_confirm_ms = now_ms;
                 }
             }
@@ -753,6 +761,16 @@ fn dispatch_inner(
                     receive,
                     max_cap,
                 });
+            }
+        }
+        122 => {
+            // TeaMobi login cooldown timer (Controller2.cs:555: short timeLogin giây)
+            let secs = rd.read_i16()?;
+            if secs > 0 {
+                let wait_s = secs.clamp(1, 120);
+                let msg = format!("Vui lòng đợi {} giây để đăng nhập lại", wait_s);
+                st.last_dialog = Some(msg.clone());
+                st.pending_dialog_queue.push(msg);
             }
         }
         _ => {}

@@ -144,7 +144,9 @@ pub fn pick_empty_hop_zone(
         }
     }
     if !zeros.is_empty() {
-        return Some(zeros[(rng_seed as usize) % zeros.len()]);
+        let non_zero: Vec<i8> = zeros.iter().copied().filter(|&z| z > 0).collect();
+        let pool = if !non_zero.is_empty() { &non_zero } else { &zeros };
+        return Some(pool[(rng_seed as usize) % pool.len()]);
     }
     let target_pl = if min_preferred < i32::MAX { min_preferred } else { min_under_cap };
     if target_pl == i32::MAX {
@@ -165,7 +167,9 @@ pub fn pick_empty_hop_zone(
     if least.is_empty() {
         None
     } else {
-        Some(least[(rng_seed as usize) % least.len()])
+        let non_zero: Vec<i8> = least.iter().copied().filter(|&z| z > 0).collect();
+        let pool = if !non_zero.is_empty() { &non_zero } else { &least };
+        Some(pool[(rng_seed as usize) % pool.len()])
     }
 }
 

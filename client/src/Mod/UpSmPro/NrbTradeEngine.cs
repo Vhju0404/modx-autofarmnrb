@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text.Json;
 using Mod.Core;
+using ModKit;
 
 namespace Mod.UpSmPro
 {
@@ -19,7 +20,7 @@ namespace Mod.UpSmPro
     }
 
     /// <summary>
-    /// Máy trạng thái giao dịch gom Túi NR Băng 1-1 trên Client C# (đồng bộ 1-1 với Rust trade.rs & auto-gom-vp v1.0.2).
+    /// Máy trạng thái giao dịch gom Túi NR Băng 1-1 trên Client C# (đồng bộ 1-1 với Rust trade.rs & auto-gom-vp v1.0.4).
     /// </summary>
     public sealed partial class NrbTradeEngine
     {
@@ -27,27 +28,37 @@ namespace Mod.UpSmPro
         private const long PostGroundedZoneDelayMs = 1200L;
         private const long ZoneSwitchRetryMs = 4500L;
         private const long ZoneListAskMs = 4500L;
-        private const long GhostZoneTimeoutMs = 20000L;
+        private const long GhostZoneTimeoutMs = 18000L;
+        private const long GhostZonePickerTimeoutMs = 24000L;
+        private const long InviteIntervalMs = 4500L;
+        private const long PostTradeInviteCooldownMs = 2800L;
+        private const int MaxUnacceptedInvites = 3;
+        private const long ChestMenuSettleMs = 600L;
+        private const long ChestAckTimeoutMs = 2500L;
+        private const long ChestPostAckDelayMs = 350L;
 
         private readonly UpSmProBridge _bridge;
         private NrbTradeAssignment _active;
         private NrbTradeSubState _sub = NrbTradeSubState.Idle;
         private string _status = "";
-        private long _subEnteredAt, _panelOpenedAt, _tradeClosedAt, _lastInviteAt, _lastTeleAt, _lastPutAt, _lockSentAt, _arrivedMeetAt, _arrivedHomeAt, _lastChestProgressAt, _chestAt, _zoneAskAt, _zoneSwAt, _partnerSeenAt, _teleportStuckSinceAt, _mapEnteredAt, _groundedAt;
+        private long _subEnteredAt, _panelOpenedAt, _tradeClosedAt, _lastInviteAt, _lastTeleAt, _lastPutAt, _lockSentAt, _arrivedMeetAt, _arrivedHomeAt, _lastChestProgressAt, _chestAt, _chestPendingSinceAt, _zoneAskAt, _zoneSwAt, _partnerSeenAt, _teleportStuckSinceAt, _mapEnteredAt, _groundedAt, _lastTradeFinishedAt, _tradeBlockedUntilMs;
         private (int bagQ, int boxQ, int bagF, int boxF) _lastChestSig;
         private bool _sentArrived, _sentInvited, _sentLock, _sentConfirm, _friendLocked, _zoneLockedSent, _waitingZoneList, _chestMenuSent, _groundMoveFlushed;
-        private int _putCursor, _putQtyTotal, _zoneTries, _chestLastSlot = -1, _chestSlotTries, _pendingPickZone = -1, _queuedPickZone = -1, _lastSeenMapId = -1, _lastSeenZoneId = -1;
+        private int _putCursor, _putQtyTotal, _zoneTries, _inviteTries, _chestLastSlot = -1, _chestPendingSlot = -1, _chestSlotTries, _pendingPickZone = -1, _queuedPickZone = -1, _lastSeenMapId = -1, _lastSeenZoneId = -1;
         private SortedDictionary<int, int> _bagBeforeMap = new SortedDictionary<int, int>();
         private readonly List<(int arrIdx, sbyte uiIdx)> _putSlots = new List<(int, sbyte)>(8);
         private readonly List<sbyte> _putSentUi = new List<sbyte>(8);
         private readonly HashSet<int> _rejectedSlots = new HashSet<int>();
         private readonly HashSet<int> _chestSkipSlots = new HashSet<int>();
+        private readonly HashSet<int> _failedZones = new HashSet<int>();
 
         public NrbTradeEngine(UpSmProBridge bridge) { _bridge = bridge; }
         public void ResetState() => Clear(true);
         public bool IsActive => _active != null && _sub != NrbTradeSubState.Idle;
         public NrbTradeSubState SubState => _sub;
         public string StatusText => _status;
+        public bool IsTradeBlocked(long nowMs) => nowMs < _tradeBlockedUntilMs;
+        public bool IsZoneFailed(int zoneId) => _failedZones.Contains(zoneId);
 
         public string FsmTag => _sub switch
         {
@@ -98,6 +109,21 @@ namespace Mod.UpSmPro
                 _active.MeetMapId = a.MeetMapId;
                 _active.MeetZoneId = a.MeetZoneId;
                 _active.IsZonePicker = a.IsZonePicker;
+                _active.MaxSlots = a.MaxSlots;
+                _active.StackPriorityIds = a.StackPriorityIds;
+                MergeFailedZones(a.AvoidZones);
+                if (a.MeetZoneId < 0)
+                {
+                    _zoneLockedSent = false;
+                    _pendingPickZone = -1;
+                    _queuedPickZone = -1;
+                    _partnerSeenAt = 0;
+                    _inviteTries = 0;
+                    _zoneTries = 0;
+                    _waitingZoneList = false;
+                    if (_sub == NrbTradeSubState.ApproachPartner)
+                        SetSub(NrbTradeSubState.FindOrJoinZone, "Khu hẹn lỗi -> đổi khu mới");
+                }
                 return;
             }
             if (_sub == NrbTradeSubState.VerifyingResult && cfg != null)
@@ -106,6 +132,7 @@ namespace Mod.UpSmPro
             }
             Clear(true);
             _active = a;
+            MergeFailedZones(a.AvoidZones);
             bool needPrep = a.PreAction == "withdraw_items" || a.PreAction == "store_items";
             string prepLabel = a.PreAction == "withdraw_items" ? "Về nhà rút Túi NRB từ rương" : "Về nhà cất Túi NRB vào rương";
             SetSub(needPrep ? NrbTradeSubState.PrepHome : NrbTradeSubState.NavMeetMap, needPrep ? prepLabel : ("Ra điểm hẹn M" + a.MeetMapId));
@@ -119,10 +146,98 @@ namespace Mod.UpSmPro
             int nm = data.TryGetProperty("meet_map_id", out var mEl) && mEl.TryGetInt32(out int mv) ? mv : _active.MeetMapId;
             if (nm == NrbInventory.MapDaoKame || nm == NrbInventory.MapSieuThi) _active.MeetMapId = nm;
             _active.MeetZoneId = data.TryGetProperty("meet_zone_id", out var zEl) && zEl.TryGetInt32(out int zv) ? zv : -1;
+            bool hasAvoidList = false;
+            if (data.TryGetProperty("avoid_zones", out var az) && az.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var it in az.EnumerateArray())
+                    if (it.TryGetInt32(out int zid) && zid >= 0) { _failedZones.Add(zid); hasAvoidList = true; }
+            }
             _zoneTries = 0;
             _waitingZoneList = false;
-            if (_sub == NrbTradeSubState.ApproachPartner && _active.MeetZoneId >= 0 && TileMap.zoneID != _active.MeetZoneId)
+            if (_active.MeetZoneId < 0)
+            {
+                if (!hasAvoidList && TileMap.zoneID >= 0) _failedZones.Add(TileMap.zoneID);
+                _zoneLockedSent = false;
+                _pendingPickZone = -1;
+                _queuedPickZone = -1;
+                _partnerSeenAt = 0;
+                _inviteTries = 0;
+                if (_sub == NrbTradeSubState.ApproachPartner)
+                    SetSub(NrbTradeSubState.FindOrJoinZone, "Khu hẹn lỗi -> đổi khu mới");
+            }
+            else if (_sub == NrbTradeSubState.ApproachPartner && TileMap.zoneID != _active.MeetZoneId)
+            {
+                _partnerSeenAt = 0;
+                _inviteTries = 0;
                 SetSub(NrbTradeSubState.FindOrJoinZone, "Sang khu hẹn K" + _active.MeetZoneId);
+            }
+        }
+
+        public void OnServerNotice(string text, long nowMs, UpSmProConfig cfg)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            string f = ModConfig.Fold(text).Replace(" ", "");
+            if (string.IsNullOrEmpty(f)) return;
+            bool isTradeWait = (f.Contains("chuadu", StringComparison.Ordinal) && (f.Contains("phut", StringComparison.Ordinal) || f.Contains("giay", StringComparison.Ordinal)))
+                || (f.Contains("online", StringComparison.Ordinal) && f.Contains("phut", StringComparison.Ordinal))
+                || (f.Contains("giaodich", StringComparison.Ordinal) && (f.Contains("giay", StringComparison.Ordinal) || f.Contains("phut", StringComparison.Ordinal) || f.Contains("sau", StringComparison.Ordinal)))
+                || (IsActive && (f.Contains("vuilongdoi", StringComparison.Ordinal) || f.Contains("vuilongcho", StringComparison.Ordinal) || f.Contains("haydoi", StringComparison.Ordinal))
+                    && (f.Contains("giay", StringComparison.Ordinal) || f.Contains("phut", StringComparison.Ordinal)));
+            if (isTradeWait)
+            {
+                int rawN = ExtractFirstNumber(f, 15);
+                int waitSec = f.Contains("phut", StringComparison.Ordinal)
+                    ? System.Math.Clamp(rawN * 60, 15, 125)
+                    : (f.Contains("giay", StringComparison.Ordinal) ? System.Math.Clamp(rawN, 5, 125) : 15);
+                long until = nowMs + waitSec * 1000L;
+                if (until > _tradeBlockedUntilMs) _tradeBlockedUntilMs = until;
+                _inviteTries = 0;
+                if (_active != null && _active.AssignedAtMs > 0) _active.AssignedAtMs = until;
+                if (_active != null) _bridge?.SendTradeProgress(_active.SessionId, "wait_cooldown", waitSec, null, 0, 0, 0, 0, 0, 0, 0, text);
+                _status = "Chờ server mở GD (" + waitSec + "s)...";
+                return;
+            }
+            bool isBagFull = f.Contains("khongduchochua", StringComparison.Ordinal)
+                || f.Contains("hanhtrangday", StringComparison.Ordinal)
+                || (f.Contains("doiphuong", StringComparison.Ordinal) && f.Contains("day", StringComparison.Ordinal));
+            if (isBagFull && IsActive && _sub >= NrbTradeSubState.ApproachPartner && _sub <= NrbTradeSubState.WaitComplete)
+            {
+                if (cfg != null) _bridge?.SendInventorySynced(false, false, "trade_bag_full_notice", cfg);
+                Abort("Hành trang đối phương không đủ chỗ chứa", true);
+            }
+        }
+
+        public void ResetOnReconnect()
+        {
+            _lastTradeFinishedAt = 0;
+            _tradeBlockedUntilMs = 0;
+            OnCancelCommand("", "Mất kết nối máy chủ");
+        }
+
+        private void MergeFailedZones(IList<int> zones)
+        {
+            if (zones == null) return;
+            for (int i = 0; i < zones.Count; i++)
+                if (zones[i] >= 0) _failedZones.Add(zones[i]);
+        }
+
+        private static int ExtractFirstNumber(string s, int fallback)
+        {
+            if (string.IsNullOrEmpty(s)) return fallback;
+            int val = 0;
+            bool found = false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c >= '0' && c <= '9')
+                {
+                    found = true;
+                    val = val * 10 + (c - '0');
+                    if (val > 100000) break;
+                }
+                else if (found) break;
+            }
+            return found ? val : fallback;
         }
 
         public void OnCancelCommand(string sid, string reason)
@@ -151,6 +266,7 @@ namespace Mod.UpSmPro
                     return;
                 }
                 _panelOpenedAt = Environment.TickCount64;
+                _inviteTries = 0;
                 _sentLock = _sentConfirm = _friendLocked = false;
                 _putCursor = _putQtyTotal = 0;
                 _putSlots.Clear();
@@ -161,7 +277,7 @@ namespace Mod.UpSmPro
                 if (_active.IsGiver)
                 {
                     int cap = System.Math.Clamp(_active.MaxSlots, 1, NrbInventory.MaxTradeSlots);
-                    NrbInventory.FindMatchedBagSlots(GameOps.Me?.arrItemBag, _active.TargetItemIds, _rejectedSlots, cap, _putSlots);
+                    NrbInventory.FindMatchedBagSlots(GameOps.Me?.arrItemBag, _active.TargetItemIds, _rejectedSlots, cap, _putSlots, _active.StackPriorityIds);
                     if (_putSlots.Count == 0) { Abort("Không còn Túi NR Băng hợp lệ trong hành trang", true); return; }
                     SetSub(NrbTradeSubState.PutItems, "Bỏ " + _putSlots.Count + " ô Túi NRB vào GD");
                 }
@@ -199,7 +315,7 @@ namespace Mod.UpSmPro
         {
             TrackMapZoneChange(now);
             if (_active == null || _sub == NrbTradeSubState.Idle) return;
-            if (_active.AssignedAtMs > 0 && now - _active.AssignedAtMs > (long)_active.TimeoutSec * 1000L)
+            if (_active.AssignedAtMs > 0 && now >= _tradeBlockedUntilMs && now - _active.AssignedAtMs > (long)_active.TimeoutSec * 1000L)
             {
                 Abort("Quá hạn phiên GD (" + _active.TimeoutSec + "s)", true);
                 return;
@@ -330,6 +446,7 @@ namespace Mod.UpSmPro
                 _status = "GD xong (" + delta + " túi)";
             }
             else _bridge?.SendTradeProgress(_active.SessionId, "cancelled", 0, null, 0, 0, 0, 0, 0, 0, 0, "Không đổi tồn kho sau GD");
+            _lastTradeFinishedAt = now;
             Clear(false);
         }
 
@@ -352,17 +469,20 @@ namespace Mod.UpSmPro
             if (closePanel) ForceClosePanel(true);
             _active = null;
             _sub = NrbTradeSubState.Idle;
-            _panelOpenedAt = _tradeClosedAt = _arrivedHomeAt = _lastChestProgressAt = _zoneSwAt = _partnerSeenAt = _teleportStuckSinceAt = _groundedAt = 0;
+            _panelOpenedAt = _tradeClosedAt = _arrivedHomeAt = _lastChestProgressAt = _chestPendingSinceAt = _zoneSwAt = _partnerSeenAt = _teleportStuckSinceAt = _groundedAt = 0;
             _lastChestSig = default;
             _sentArrived = _sentInvited = _sentLock = _sentConfirm = _friendLocked = _zoneLockedSent = _waitingZoneList = _chestMenuSent = _groundMoveFlushed = false;
             _chestLastSlot = -1;
+            _chestPendingSlot = -1;
             _chestSlotTries = 0;
+            _inviteTries = 0;
             _pendingPickZone = -1;
             _queuedPickZone = -1;
             _putSlots.Clear();
             _putSentUi.Clear();
             _rejectedSlots.Clear();
             _chestSkipSlots.Clear();
+            _failedZones.Clear();
         }
     }
 }

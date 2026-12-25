@@ -4,7 +4,10 @@ window.TAB_ACCOUNTS = {
   render(force = false) {
     const el = document.getElementById("tab-accounts");
     if (!el) return;
-    const { accounts = [], summary = {}, settings = {} } = APP_STATE.snapshot;
+    const snap = APP_STATE.snapshot || {};
+    const accounts = Array.isArray(snap.accounts) ? snap.accounts : [];
+    const summary = snap.summary || {};
+    const settings = snap.settings || {};
 
     const kpiHtml = `
       <div class="kpi-strip">

@@ -85,6 +85,7 @@ func (m *Manager) SubmitManualCaptcha(accountID, answer string) error {
 		return fmt.Errorf("mã captcha không được rỗng")
 	}
 	m.ClearPendingCaptcha(accountID)
+	m.clearCaptchaFeedback(accountID)
 	return m.hub.SendTo(accountID, socket.ServerCmd{
 		Cmd:  "captcha_answer",
 		Data: map[string]interface{}{"answer": ans},
@@ -108,6 +109,7 @@ func (m *Manager) handleCaptcha(accountID string, req socket.CaptchaPayload) {
 	if !cfg.CaptchaAutoSolve {
 		return
 	}
+	m.onNewCaptchaImageForFeedback(accountID, req.ImageB64)
 	apiKey := strings.TrimSpace(cfg.CaptchaAPIKey)
 	apiURL := captcha.EffectiveURL(cfg.CaptchaURL)
 	if apiKey == "" && strings.EqualFold(apiURL, captcha.DefaultAPIURL) {
@@ -144,7 +146,8 @@ func (m *Manager) handleCaptcha(accountID string, req socket.CaptchaPayload) {
 		}()
 		ctx, cancel := context.WithTimeout(m.ctx, 18*time.Second)
 		defer cancel()
-		ans, ms, err := captcha.SolveBase64(ctx, apiURL, apiKey, req.ImageB64)
+		res, err := captcha.SolveBase64WithMeta(ctx, apiURL, apiKey, req.ImageB64)
+		ans, ms := res.Answer, res.LatencyMs
 		if err != nil {
 			m.addLog("WARN", uname, fmt.Sprintf("Lỗi giải Captcha: %v", err))
 			_ = m.hub.SendTo(accountID, socket.ServerCmd{
@@ -153,6 +156,7 @@ func (m *Manager) handleCaptcha(accountID string, req socket.CaptchaPayload) {
 			})
 			return
 		}
+		m.recordCaptchaSolved(accountID, res.SampleID, ans, req.ImageB64, apiURL, apiKey)
 		m.capGate.mu.Lock()
 		delete(m.capGate.pending, accountID)
 		m.capGate.mu.Unlock()

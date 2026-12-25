@@ -231,5 +231,17 @@ mod tests {
         w25.write_utf("Server sẽ bảo trì sau 5 phút");
         let _ = handle_packet(&Packet { cmd: -25, data: w25.into_bytes() }, &mut st, &world, 1100);
         assert_eq!(st.pending_maint_queue.len(), 1);
+
+        // cmd=122 (TeaMobi login cooldown short secs) -> secs > 0 vào pending_dialog_queue, secs == 0 bỏ qua
+        let mut w122_0 = Writer::with_capacity(4);
+        w122_0.write_i16(0);
+        let _ = handle_packet(&Packet { cmd: 122, data: w122_0.into_bytes() }, &mut st, &world, 1200);
+        assert!(st.pending_dialog_queue.is_empty());
+
+        let mut w122 = Writer::with_capacity(4);
+        w122.write_i16(25);
+        let _ = handle_packet(&Packet { cmd: 122, data: w122.into_bytes() }, &mut st, &world, 1300);
+        assert_eq!(st.pending_dialog_queue.len(), 1);
+        assert_eq!(extract_first_number(&st.pending_dialog_queue[0]), Some(25));
     }
 }

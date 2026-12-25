@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use crate::bot::fsm::BotFsm;
 use crate::bot::nrb_inventory::{
-    count_free_slots, count_matched, resolve_nrb_pouch_ids, summarize_matched_named, ItemCountWire,
-    TradeAssignment,
+    collect_bag_stackable_ids, count_free_slots, count_matched, resolve_nrb_pouch_ids,
+    summarize_matched_named, ItemCountWire, TradeAssignment,
 };
 use crate::bot::profile::{TrainProfile, ITEM_GOLD_BAR};
 use crate::bot::shop_bag::{count_bag_item, BagShopTask};
@@ -27,6 +27,7 @@ pub enum OutboundEvent {
         bag_free: usize,
         box_free: usize,
         matched_items: Vec<ItemCountWire>,
+        bag_stackable_ids: Vec<i16>,
         storage_full: bool,
         bag_blocked_full: bool,
         ready_to_sleep: bool,
@@ -79,6 +80,7 @@ impl OutboundEvent {
         let bag_free = count_free_slots(&st.bag);
         let box_free = count_free_slots(&st.box_items);
         let matched = summarize_matched_named(&st.bag, &st.box_items, &targets, profile.scan_box, |id| world.item_name(id));
+        let stack_ids = collect_bag_stackable_ids(&st.bag, &targets, |id| world.item_is_stackable(id));
         Self::InventorySynced {
             char_id: st.char_id,
             char_name: st.char_name.clone(),
@@ -89,6 +91,7 @@ impl OutboundEvent {
             bag_free,
             box_free,
             matched_items: matched,
+            bag_stackable_ids: stack_ids,
             storage_full,
             bag_blocked_full,
             ready_to_sleep: false,
@@ -169,6 +172,28 @@ impl OutboundEvent {
 }
 
 impl BotFsm {
+    pub fn apply_profile(&mut self, profile: TrainProfile) {
+        let (old_map, old_zone) = (self.goback.resolve_target_map(&self.profile), self.goback.resolve_target_zone(&self.profile));
+        let (old_kilis, old_tdlt, old_tid) = (self.profile.kilis_amulet_minutes, self.profile.auto_buy_tdlt, self.profile.tdlt_item_id);
+        let (old_ch, old_ch_dur, old_ch_ids) = (self.profile.auto_buy_charm, self.profile.charm_duration.clone(), self.profile.charm_item_ids.clone());
+        let (old_auto_drop, old_drop_ids) = (self.profile.auto_drop_items, self.profile.drop_item_ids.clone());
+        let (old_auto_sell, old_min_stars) = (self.profile.auto_sell_trash, self.profile.min_keep_stars);
+        self.profile = profile;
+        if self.profile.kilis_amulet_minutes != old_kilis { self.kilis_zone.clear_fail_backoff(); }
+        if self.profile.auto_buy_tdlt != old_tdlt || self.profile.tdlt_item_id != old_tid { self.shop_bag.clear_tdlt_fail_backoff(); }
+        if self.profile.auto_buy_charm != old_ch || self.profile.charm_duration != old_ch_dur || self.profile.charm_item_ids != old_ch_ids { self.shop_bag.clear_charm_backoff(); }
+        if self.profile.auto_drop_items != old_auto_drop || self.profile.drop_item_ids != old_drop_ids { self.shop_bag.clear_undroppable_blacklist(); }
+        if self.profile.auto_sell_trash != old_auto_sell || self.profile.min_keep_stars != old_min_stars { self.shop_bag.clear_unsellable_blacklist(); }
+        let (new_map, new_zone) = (self.goback.resolve_target_map(&self.profile), self.goback.resolve_target_zone(&self.profile));
+        if new_map != old_map {
+            self.nav.cancel();
+            self.goback.need_return_coords = false;
+            self.last_zone_switch_ms = 0; self.wrong_zone_since_ms = 0; self.pacer.clear_pending();
+        } else if new_zone != old_zone {
+            self.last_zone_switch_ms = 0; self.wrong_zone_since_ms = 0; self.pacer.clear_pending();
+        }
+    }
+
     pub fn should_done_stop(&self, now_ms: i64) -> bool {
         self.done_stop_at_ms > 0 && now_ms >= self.done_stop_at_ms
     }
@@ -185,8 +210,8 @@ impl BotFsm {
         self.status_text = self.trade.status.clone();
     }
 
-    pub fn handle_trade_zone_update(&mut self, sid: &str, map_id: u16, zone_id: i8, cur_zone: i8, now_ms: i64) {
-        self.trade.on_zone_update(sid, map_id, zone_id, cur_zone, now_ms);
+    pub fn handle_trade_zone_update(&mut self, sid: &str, map_id: u16, zone_id: i8, avoid_zones: &[i8], cur_zone: i8, now_ms: i64) {
+        self.trade.on_zone_update(sid, map_id, zone_id, avoid_zones, cur_zone, now_ms);
     }
 
     pub fn handle_trade_cancel(&mut self, sid: &str, reason: &str, st: &mut SessionState, pkts: &mut Vec<Packet>) {
@@ -347,6 +372,22 @@ impl BotFsm {
             }
         }
         self.captcha_next_char_ms = 0;
+        if !self.captcha_chars.is_empty() {
+            self.captcha_fb = (true, false);
+        }
+    }
+
+    pub(crate) fn handle_captcha_feedback(&mut self, st: &mut SessionState) {
+        if let Some(ev_sub) = st.captcha_feedback_event.take() {
+            if ev_sub == 2 && self.captcha_fb.0 {
+                self.captcha_fb = (false, false);
+                self.captcha_chars.clear();
+                self.outbound.push(OutboundEvent::Event { kind: "captcha_result".into(), message: "ok".into() });
+            } else if ev_sub == 1 && self.captcha_fb.1 {
+                self.captcha_fb = (false, false);
+                self.outbound.push(OutboundEvent::Event { kind: "captcha_result".into(), message: "wrong".into() });
+            }
+        }
     }
 
     pub fn handle_boss_alert(

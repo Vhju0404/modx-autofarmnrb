@@ -117,7 +117,8 @@ func (m *Manager) Snapshot() model.AppStateSnapshot {
 			DisplayLabel: label,
 		})
 	}
-	logsCopy := append([]model.LogEntry(nil), m.logs...)
+	logsCopy := make([]model.LogEntry, len(m.logs))
+	copy(logsCopy, m.logs)
 	m.mu.RUnlock()
 
 	var tradeSnap model.TradeStatusSnapshot

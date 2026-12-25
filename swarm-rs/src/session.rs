@@ -71,6 +71,8 @@ pub async fn run_farm_session(
 
         let mut st = SessionState::default();
         st.phase = ScreenPhase::LoggingIn;
+        fsm.shop_bag.rearm_login_bag_baseline();
+        fsm.trade.reset_on_reconnect();
         if conn.send(&tx::login(&cfg.cred.username, &cfg.cred.password)).await.is_err() {
             conn.shutdown().await;
             streak += 1;
@@ -148,11 +150,12 @@ pub async fn run_farm_session(
                     while let Some(sys_msg) = st.pending_maint_queue.pop() {
                         fsm.report_maintenance_if_detected(&sys_msg, now_ms);
                     }
+                    let mut notice_pkts = Vec::new();
                     while let Some(info_msg) = st.pending_info_queue.pop() {
-                        fsm.on_server_text(&info_msg, &st, now_ms);
+                        fsm.on_server_text(&info_msg, &mut st, &world, now_ms, &mut notice_pkts);
                     }
                     if let Some(dlg) = st.pending_dialog_queue.pop() {
-                        fsm.on_server_text(&dlg, &st, now_ms);
+                        fsm.on_server_text(&dlg, &mut st, &world, now_ms, &mut notice_pkts);
                         let f = fold_vi(&dlg);
                         if f.contains("saitaikhoan") || f.contains("saimatkhau") || f.contains("bikhoa") {
                             fatal_err = Some(dlg);
@@ -168,7 +171,7 @@ pub async fn run_farm_session(
                                 || f.contains("khongthe"))
                         {
                             let secs = crate::text::extract_first_number(&dlg)
-                                .map(|n| n.clamp(2, 60) as u64)
+                                .map(|n| n.clamp(2, 120) as u64)
                                 .unwrap_or(6);
                             let short: String = dlg.chars().take(80).collect();
                             fsm.fsm_state = "Cooldown".into();
@@ -180,6 +183,9 @@ pub async fn run_farm_session(
                             retry_wait_secs = Some(secs + 1);
                             break;
                         }
+                    }
+                    if !notice_pkts.is_empty() && conn.send_all(&notice_pkts).await.is_err() {
+                        break;
                     }
                     if st.in_world() && (st.map_id != last_map || st.zone_id != last_zone) {
                         last_map = st.map_id;
@@ -205,6 +211,12 @@ pub async fn run_farm_session(
             if last_tick.elapsed() >= Duration::from_millis(tick_ms) {
                 last_tick = Instant::now();
                 fsm.tick(&mut st, &world, &graph, now_ms, &mut out_pkts);
+                for diag in fsm.nav.pending_logs.drain(..) {
+                    fsm.outbound.push(crate::bot::fsm::OutboundEvent::Event {
+                        kind: "nav_diag".into(),
+                        message: diag,
+                    });
+                }
             }
 
             if !out_pkts.is_empty() && conn.send_all(&out_pkts).await.is_err() {

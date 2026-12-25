@@ -40,7 +40,8 @@ func (h *Hub) cancelSessionLocked(sess *activeSession, status, reason string, re
 					BoxMatchedSlots: sess.SenderBoxSlots,
 					EnqueuedAt:      h.now().UnixMilli(),
 				},
-				BagFree: sess.SenderBagFree,
+				BagFree:     sess.SenderBagFree,
+				BagStackIDs: append([]int(nil), sess.SenderBagStackIDs...),
 			}, false)
 		}
 	}
@@ -211,7 +212,8 @@ func (h *Hub) completeSessionLocked(sess *activeSession, reporterID string, p so
 				BoxMatchedSlots: giverBoxSlots,
 				EnqueuedAt:      h.now().UnixMilli(),
 			},
-			BagFree: giverBagFree,
+			BagFree:     giverBagFree,
+			BagStackIDs: append([]int(nil), sess.SenderBagStackIDs...),
 		}, true)
 		effects = append(effects, Effect{
 			Kind:            EffectSendPostTradeAction,

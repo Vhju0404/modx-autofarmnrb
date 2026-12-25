@@ -262,5 +262,34 @@ namespace Mod.UpSmPro
                 OnEmitEvent?.Invoke(sg.Phase == SessionPhase.Fatal ? "fatal_auth" : "create_char", text);
             }
         }
+
+        private void MaybeAntiAfk(Char me, long nowMs)
+        {
+            if (Config.AntiAfkMode == "off" || nowMs - lastAntiAfkAtMs < 45_000L) return;
+            lastAntiAfkAtMs = nowMs;
+            int nudgeX = System.Math.Clamp(me.cx + (me.cx > 100 ? -18 : 18), 24, System.Math.Max(24, TileMap.pxw - 24));
+            GameOps.TeleportTo(nudgeX, me.cy, snapFloor: true, maxHopPx: 48);
+        }
+
+        private bool CheckTargetsReached(Char me, long nowMs, out string reason)
+        {
+            reason = "";
+            if (Config.TargetPower > 0 && me.cPower >= Config.TargetPower)
+            {
+                reason = $"Đạt SM {ModHudRenderer.FormatCompact(me.cPower)} >= {ModHudRenderer.FormatCompact(Config.TargetPower)}";
+                return true;
+            }
+            if (Config.TargetGold > 0 && me.xu >= Config.TargetGold)
+            {
+                reason = $"Đạt Vàng {ModHudRenderer.FormatCompact(me.xu)} >= {ModHudRenderer.FormatCompact(Config.TargetGold)}";
+                return true;
+            }
+            if (Config.MaxOnlineMinutes > 0 && (nowMs - sessionStartedAtMs) >= Config.MaxOnlineMinutes * 60_000L)
+            {
+                reason = $"Đạt thời gian treo {Config.MaxOnlineMinutes} phút";
+                return true;
+            }
+            return false;
+        }
     }
 }

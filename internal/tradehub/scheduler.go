@@ -30,14 +30,62 @@ func (h *Hub) findSessionLocked(sessionID, accountID string) *activeSession {
 	return nil
 }
 
-func decideReceiverPreAction(bagFree, boxFree, bagMatchedSlots int, autoStoreBox bool) string {
-	if autoStoreBox && bagFree <= 1 && boxFree > 0 && bagMatchedSlots > 0 {
+func shouldSenderWithdraw(scanBox bool, bagMatchedSlots, boxMatchedQty, bagFree, maxSlots int) bool {
+	if !scanBox || boxMatchedQty <= 0 || bagFree <= 0 {
+		return false
+	}
+	if bagMatchedSlots <= 0 {
+		return true
+	}
+	if bagMatchedSlots >= maxSlots {
+		return false
+	}
+	return bagFree >= 2 || bagMatchedSlots == 1
+}
+
+func decideReceiverPreAction(bagFree, boxFree, bagMatchedSlots, senderNeedSlots int, autoStoreBox bool) string {
+	if !autoStoreBox || boxFree <= 0 || bagMatchedSlots <= 0 {
+		return "none"
+	}
+	if bagFree <= 1 {
 		return "store_items"
+	}
+	if bagFree <= 3 && bagMatchedSlots >= 3 {
+		want := senderNeedSlots
+		if want > model.MaxTradeSlotsPerRound {
+			want = model.MaxTradeSlotsPerRound
+		}
+		if want == 0 || bagFree < want {
+			return "store_items"
+		}
 	}
 	return "none"
 }
 
-func computeRoundMaxSlots(bagFree, boxFree, bagMatchedSlots int, preAction string) int {
+func intersectStackableIDs(senderStackIDs, recvStackIDs []int) []int {
+	if len(senderStackIDs) == 0 || len(recvStackIDs) == 0 {
+		return nil
+	}
+	recvSet := make(map[int]struct{}, len(recvStackIDs))
+	for _, id := range recvStackIDs {
+		recvSet[id] = struct{}{}
+	}
+	seen := make(map[int]struct{}, len(senderStackIDs))
+	var out []int
+	for _, id := range senderStackIDs {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		if _, ok := recvSet[id]; ok {
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
+func computeRoundMaxSlots(bagFree, boxFree, bagMatchedSlots int, preAction string, stackOverlap int) int {
 	effectiveFree := bagFree
 	if preAction == "store_items" {
 		canStore := bagMatchedSlots
@@ -45,6 +93,8 @@ func computeRoundMaxSlots(bagFree, boxFree, bagMatchedSlots int, preAction strin
 			canStore = boxFree
 		}
 		effectiveFree += canStore
+	} else if stackOverlap > 0 {
+		effectiveFree += stackOverlap
 	}
 	if effectiveFree < 1 {
 		effectiveFree = 1
@@ -53,6 +103,20 @@ func computeRoundMaxSlots(bagFree, boxFree, bagMatchedSlots int, preAction strin
 		effectiveFree = model.MaxTradeSlotsPerRound
 	}
 	return effectiveFree
+}
+
+func sortedFailedZones(m map[int]bool) []int {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]int, 0, len(m))
+	for z := range m {
+		if z >= 0 {
+			out = append(out, z)
+		}
+	}
+	sort.Ints(out)
+	return out
 }
 
 func (h *Hub) tryScheduleLocked(accounts []model.Account, settings model.Settings) []Effect {
@@ -120,20 +184,36 @@ func (h *Hub) tryScheduleLocked(accounts []model.Account, settings model.Setting
 			recvCharID := 0
 			recvName := bestName(recv.CharName, recv.Username)
 			recvBagFree, recvBoxFree, recvBagMatchedSlots := recv.BagFree, recv.BoxFree, recv.BagMatchedSlots
+			var recvStackIDs []int
+			disableStackCredit := false
 			if recvReady {
 				recvCharID = rs.CharID
 				recvName = bestName(rs.CharName, recv.Username)
 				recvBagFree = rs.BagFree
 				recvBoxFree = rs.BoxFree
 				recvBagMatchedSlots = rs.BagMatchedSlots
+				recvStackIDs = rs.BagStackIDs
+				disableStackCredit = rs.DisableStackCredit
 			}
 
+			senderNeedSlots := entry.Item.BagMatchedSlots
+			if settings.ScanBox && entry.Item.BoxMatchedSlots > 0 && entry.BagFree > 0 {
+				add := entry.Item.BoxMatchedSlots
+				if add > entry.BagFree {
+					add = entry.BagFree
+				}
+				senderNeedSlots += add
+			}
+			recvPre := decideReceiverPreAction(recvBagFree, recvBoxFree, recvBagMatchedSlots, senderNeedSlots, settings.AutoStoreBox)
+			var stackPrio []int
+			if recvPre != "store_items" && !disableStackCredit {
+				stackPrio = intersectStackableIDs(entry.BagStackIDs, recvStackIDs)
+			}
+			maxSlots := computeRoundMaxSlots(recvBagFree, recvBoxFree, recvBagMatchedSlots, recvPre, len(stackPrio))
 			senderPre := "none"
-			if settings.ScanBox && entry.Item.BoxMatchedQty > 0 && entry.BagFree > 0 {
+			if shouldSenderWithdraw(settings.ScanBox, entry.Item.BagMatchedSlots, entry.Item.BoxMatchedQty, entry.BagFree, maxSlots) {
 				senderPre = "withdraw_items"
 			}
-			recvPre := decideReceiverPreAction(recvBagFree, recvBoxFree, recvBagMatchedSlots, settings.AutoStoreBox)
-			maxSlots := computeRoundMaxSlots(recvBagFree, recvBoxFree, recvBagMatchedSlots, recvPre)
 
 			stage := "waking_receiver"
 			if recvReady && entry.Item.CharID > 0 {
@@ -168,10 +248,12 @@ func (h *Hub) tryScheduleLocked(accounts []model.Account, settings model.Setting
 				SenderBagSlots:   entry.Item.BagMatchedSlots,
 				SenderBoxQty:     entry.Item.BoxMatchedQty,
 				SenderBoxSlots:   entry.Item.BoxMatchedSlots,
-				SenderBagFree:    entry.BagFree,
-				RecvBagFree:      recvBagFree,
-				RecvBoxFree:      recvBoxFree,
-				MaxSlots:         maxSlots,
+				SenderBagFree:     entry.BagFree,
+				SenderBagStackIDs: append([]int(nil), entry.BagStackIDs...),
+				RecvBagFree:       recvBagFree,
+				RecvBoxFree:       recvBoxFree,
+				StackPriorityIDs:  stackPrio,
+				MaxSlots:          maxSlots,
 				ZonePickerID:     recv.ID, // Acc Nhận ưu tiên giữ khu cố định
 				AssignedSent:     false,
 				DeadlineTime:     now.Add(time.Duration(timeoutSec) * time.Second),
@@ -263,21 +345,24 @@ func (h *Hub) buildAssignEffectsLocked(sess *activeSession, settings model.Setti
 	}
 	timeoutSec := positiveOr(settings.TradeTimeoutSec, 100)
 	ids := append([]int(nil), sess.Session.TargetItemIDs...)
+	avoid := sortedFailedZones(sess.FailedZones)
 	strict := settings.StrictCharIDLock
 
 	giverAssign := &TradeAssignData{
-		SessionID:       sess.Session.SessionID,
-		Role:            "giver",
-		PartnerCharID:   sess.Session.ReceiverCharID,
-		PartnerCharName: sess.Session.ReceiverName,
-		TargetItemIDs:   ids,
-		MaxSlots:        sess.MaxSlots,
-		MeetMapID:       sess.Session.MeetMapID,
-		MeetZoneID:      sess.Session.MeetZoneID,
-		IsZonePicker:    sess.ZonePickerID == sess.SenderID,
-		PreAction:       sess.SenderPreAction,
-		TimeoutSec:      timeoutSec,
-		StrictCharLock:  strict,
+		SessionID:        sess.Session.SessionID,
+		Role:             "giver",
+		PartnerCharID:    sess.Session.ReceiverCharID,
+		PartnerCharName:  sess.Session.ReceiverName,
+		TargetItemIDs:    ids,
+		StackPriorityIDs: append([]int(nil), sess.StackPriorityIDs...),
+		MaxSlots:         sess.MaxSlots,
+		MeetMapID:        sess.Session.MeetMapID,
+		MeetZoneID:       sess.Session.MeetZoneID,
+		AvoidZones:       append([]int(nil), avoid...),
+		IsZonePicker:     sess.ZonePickerID == sess.SenderID,
+		PreAction:        sess.SenderPreAction,
+		TimeoutSec:       timeoutSec,
+		StrictCharLock:   strict,
 	}
 	recvAssign := &TradeAssignData{
 		SessionID:       sess.Session.SessionID,
@@ -288,6 +373,7 @@ func (h *Hub) buildAssignEffectsLocked(sess *activeSession, settings model.Setti
 		MaxSlots:        sess.MaxSlots,
 		MeetMapID:       sess.Session.MeetMapID,
 		MeetZoneID:      sess.Session.MeetZoneID,
+		AvoidZones:      append([]int(nil), avoid...),
 		IsZonePicker:    sess.ZonePickerID == sess.ReceiverID,
 		PreAction:       sess.RecvPreAction,
 		TimeoutSec:      timeoutSec,

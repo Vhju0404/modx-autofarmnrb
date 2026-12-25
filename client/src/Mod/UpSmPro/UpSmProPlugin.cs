@@ -21,6 +21,7 @@ namespace Mod.UpSmPro
         private int captchaRetryCount;
         private byte[] lastCaptchaPng;
         private string lastCaptchaReqId = "";
+        private bool aiCaptchaAnswered;
 
         public override string Name => "UpSmPro";
 
@@ -72,6 +73,7 @@ namespace Mod.UpSmPro
             engine.ReportMaintenanceIfDetected(text, nowMs);
             engine.KilisZone.OnServerText(text, nowMs);
             engine.ShopBag.OnServerText(text, nowMs);
+            engine.Trade?.OnServerNotice(text, nowMs, engine.Config);
         }
 
         public override void OnServerInfo(string text)
@@ -80,6 +82,16 @@ namespace Mod.UpSmPro
             engine.ReportMaintenanceIfDetected(text, nowMs);
             engine.KilisZone.OnServerText(text, nowMs);
             engine.ShopBag.OnServerText(text, nowMs);
+            engine.Trade?.OnServerNotice(text, nowMs, engine.Config);
+        }
+
+        public override void OnDisconnected(bool isMainSession)
+        {
+            if (isMainSession)
+            {
+                engine.Trade?.ResetOnReconnect();
+                engine.ShopBag.RearmLoginBaseline();
+            }
         }
 
         public override void OnZoneListReceived()
@@ -105,6 +117,7 @@ namespace Mod.UpSmPro
         public override void OnCaptchaImage(byte[] pngBytes, string challenge)
         {
             if (pngBytes == null || pngBytes.Length == 0) return;
+            aiCaptchaAnswered = false;
             lastCaptchaPng = pngBytes;
             captchaRetryCount = 0;
             lastCaptchaReqId = "cap_" + Environment.TickCount64;
@@ -114,6 +127,11 @@ namespace Mod.UpSmPro
 
         public override void OnCaptchaExploded()
         {
+            if (aiCaptchaAnswered)
+            {
+                aiCaptchaAnswered = false;
+                bridge?.SendEvent("captcha_result", "ok");
+            }
             lastCaptchaPng = null;
             captchaRetryCount = 0;
             lastCaptchaReqId = "";
@@ -215,6 +233,8 @@ namespace Mod.UpSmPro
                                 int oldCharmCnt = engine.Config.CharmItemIds?.Count ?? 0;
                                 bool oldAutoDrop = engine.Config.AutoDropItems;
                                 string oldDropSig = engine.Config.DropItemIds != null ? string.Join(",", engine.Config.DropItemIds) : "";
+                                bool oldAutoSell = engine.Config.AutoSellTrash;
+                                int oldMinStars = engine.Config.MinKeepStars;
                                 engine.Config.ApplyWrapper(data);
                                 if (engine.Config.KilisAmuletMinutes != oldKilis)
                                     engine.KilisZone.ClearFailBackoff();
@@ -225,6 +245,8 @@ namespace Mod.UpSmPro
                                 string newDropSig = engine.Config.DropItemIds != null ? string.Join(",", engine.Config.DropItemIds) : "";
                                 if (engine.Config.AutoDropItems != oldAutoDrop || newDropSig != oldDropSig)
                                     engine.ShopBag.ClearUndroppableBlacklist();
+                                if (engine.Config.AutoSellTrash != oldAutoSell || engine.Config.MinKeepStars != oldMinStars)
+                                    engine.ShopBag.ClearUnsellableBlacklist();
                                 int newMap = engine.Goback.ResolveTargetMap(engine.Config);
                                 int newZone = engine.Goback.ResolveTargetZone(engine.Config);
                                 if (newMap != oldMap || newZone != oldZone)
@@ -237,7 +259,10 @@ namespace Mod.UpSmPro
                             {
                                 string ans = ansEl.GetString() ?? "";
                                 if (!string.IsNullOrWhiteSpace(ans))
+                                {
+                                    aiCaptchaAnswered = true;
                                     ModHost.SubmitCaptchaAnswer(ans);
+                                }
                             }
                             break;
 

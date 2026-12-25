@@ -57,6 +57,7 @@ namespace Mod.UpSmPro
         private int lastTargetMobId = -1;
         private int sameMobMissCount;
         private int moveMobStuckTicks;
+        private readonly UpSmProMobWatchdog mobWatchdog = new UpSmProMobWatchdog();
         private readonly HashSet<int> lastAttackMobIds = new HashSet<int>();
         private readonly Dictionary<int, long> recentAttackedMobs = new Dictionary<int, long>();
         private const long MobKillCreditWindowMs = 2200L;
@@ -105,6 +106,10 @@ namespace Mod.UpSmPro
             lastAttackMobIds.Clear();
             recentAttackedMobs.Clear();
             moveMobStuckTicks = 0;
+            sameMobMissCount = 0;
+            airHover = default;
+            waitMobSinceAtMs = 0;
+            mobWatchdog.Reset();
             lastObservedPower = 0;
             lastAttackMonoMs = -1L;
             lastSkillAttackMonoMs.Clear();
@@ -115,6 +120,7 @@ namespace Mod.UpSmPro
             AutoTuner.ResetStats();
             Combo.Reset();
             ShopBag.ResetShopState();
+            ShopBag.ResetLoginBaseline();
             KilisZone.ResetSession();
             Loot.ResetForMapChange();
             BossRally.Reset();
@@ -192,6 +198,10 @@ namespace Mod.UpSmPro
             lastAttackMobIds.Clear();
             recentAttackedMobs.Clear();
             moveMobStuckTicks = 0;
+            sameMobMissCount = 0;
+            airHover = default;
+            waitMobSinceAtMs = 0;
+            mobWatchdog.Reset();
             rivalAttackUntilMs = 0;
             lastZoneListMapId = -1;
             lastZoneListAtMs = 0;
@@ -607,178 +617,8 @@ namespace Mod.UpSmPro
                 return;
             }
 
-            // P5c: Tàn sát cả khu mượt chuẩn TeaMobi v250 (Blink 0 hoạt ảnh + đánh ngay cùng tick)
+            // P5c: Tàn sát cả khu mượt chuẩn auto-up-sm-pro v2.6.2 (quái bay + 1HP + AIMD v2)
             StepCombat(me, validMobs, refSkill, tdltActive, pickedLoot, nowMs, gameNowMs);
-        }
-
-        private void StepCombat(Char me, List<Mob> mobs, Skill refSkill, bool tdltActive, bool pickedLoot, long nowMs, long gameNowMs)
-        {
-            if (mobs.Count == 0)
-            {
-                AutoTuner.ClearPendingPreserveConfirmed(lastHitConfirmAtMs);
-                sameMobMissCount = 0;
-                string waitTxt = "Đợi quái hồi sinh";
-                if (Config.SwitchZoneWhenEmpty)
-                {
-                    if (KilisZone.TryStepEmptyZoneSwitch(me, Config, BossRadar, Goback.ResolveTargetZone(Config), pickedLoot, lastMapLoadAtMs, nowMs, out string ezSt))
-                    { SetStatus("EmptyZone", ezSt); return; }
-                    if (!string.IsNullOrEmpty(ezSt)) waitTxt = ezSt;
-                }
-                SetStatus("WaitMob", waitTxt);
-                MaybeAntiAfk(me, nowMs);
-                return;
-            }
-
-            Skill skill = UpSmProCombatHelper.PickAttackSkill(me, Config, gameNowMs, AutoTuner);
-            (int rx, int ry) = UpSmProCombatHelper.EffectiveSkillRange(skill ?? refSkill);
-            bool tdltBlink = tdltActive && Config.TeleToMobTdlt;
-            bool tdltStandStill = Config.TrainMode == "tdlt" && tdltActive && !Config.TeleToMobTdlt;
-            int pickRx = tdltBlink ? System.Math.Min(50, System.Math.Max(36, rx - 52)) : rx;
-            int pickRy = tdltBlink ? System.Math.Min(50, System.Math.Max(36, ry - 24)) : ry;
-
-            bool ksActive = Config.KsSkipHpPct > 0 && nowMs <= rivalAttackUntilMs && UpSmProCombatHelper.HasOtherRivalUnitInMap(me);
-            List<Mob> attackPool = mobs;
-            Mob target;
-            if (ksActive)
-            {
-                List<Mob> ksMobs = UpSmProCombatHelper.FilterKsMobs(mobs, Config.KsSkipHpPct);
-                if (ksMobs.Count > 0) { attackPool = ksMobs; target = UpSmProCombatHelper.PickBestMobKs(me, ksMobs, pickRx, pickRy); }
-                else { target = UpSmProCombatHelper.PickLowestHpMob(me, mobs); }
-            }
-            else
-            {
-                target = UpSmProCombatHelper.PickBestMob(me, mobs, pickRx, pickRy, tdltBlink);
-            }
-            if (target == null) return;
-
-            // Dùng tọa độ gốc server (xFirst, yFirst) thay vì target.x trôi ngẫu nhiên theo RNG client (Mob.cs:1244-1387)
-            int anchorX = target.xFirst > 0 ? target.xFirst : target.x;
-            int anchorY = target.yFirst > 0 ? target.yFirst : target.y;
-            int liveX = target.x > 0 ? target.x : anchorX;
-            int liveY = target.y > 0 ? target.y : anchorY;
-
-            bool sameMob = lastTargetMobId == target.mobId;
-            if (!sameMob)
-                moveMobStuckTicks = 0;
-            if (!sameMob || (lastAttackAtMs > 0 && lastHitConfirmAtMs >= lastAttackAtMs))
-                sameMobMissCount = 0;
-            int adx = System.Math.Abs(me.cx - anchorX);
-            int ady = System.Math.Abs(me.cy - anchorY);
-            bool forceSnapCenter = tdltBlink && sameMob && sameMobMissCount >= 1
-                && (System.Math.Abs(me.cx - liveX) > 24 || System.Math.Abs(me.cy - liveY) > 24);
-            if (sameMob && sameMobMissCount >= 4)
-            {
-                AutoTuner.ClearPendingPreserveConfirmed(lastHitConfirmAtMs);
-                sameMobMissCount = 0;
-            }
-
-            if (!tdltStandStill)
-            {
-                if (forceSnapCenter || adx > pickRx || ady > pickRy)
-                {
-                    bool isFly = UpSmProCombatHelper.IsFlyMob(target);
-                    int targetX = forceSnapCenter ? liveX : anchorX;
-                    int targetY = forceSnapCenter ? liveY : anchorY;
-                    int standX = (tdltBlink || isFly)
-                        ? targetX
-                        : UpSmProCombatHelper.ComputeClusterStandX(me.cx, anchorX, anchorY, mobs, rx);
-                    int dstY = targetY;
-                    // Chống kẹt bậc đá/dốc (vd Map 77/81): nếu snapFloor trước đó vẫn cách Y quá tầm -> bỏ snapFloor đứng thẳng ngang quái!
-                    bool useSnapFloor = !isFly && moveMobStuckTicks < 2;
-
-                    bool moved = tdltBlink
-                        ? GameOps.InstantBlinkTo(standX, dstY, snapFloor: useSnapFloor)
-                        : GameOps.TeleportTo(standX, dstY, snapFloor: useSnapFloor, maxHopPx: 108);
-
-                    int checkX = forceSnapCenter ? liveX : anchorX;
-                    int checkY = forceSnapCenter ? liveY : anchorY;
-                    if (!moved || System.Math.Abs(me.cx - checkX) > rx || System.Math.Abs(me.cy - checkY) > ry)
-                    {
-                        moveMobStuckTicks++;
-                        AutoTuner.ClearPendingPreserveConfirmed(lastHitConfirmAtMs);
-                        SetStatus("MoveMob", tdltBlink ? "Blink tàn sát" : "Lướt tới cụm quái");
-                        return;
-                    }
-                    moveMobStuckTicks = 0;
-                }
-            }
-
-            if (skill == null)
-            {
-                if (nowMs - lastAttackAtMs >= 1800L)
-                    SetStatus("Cooldown", "Hồi chiêu");
-                return;
-            }
-
-            bool isAuto = string.Equals(Config.AttackPaceMode, "auto", StringComparison.OrdinalIgnoreCase);
-            long minGlobalGap = (isAuto || Config.AttackPaceMode == "turbo") ? 180L : 240L;
-            long monoNow = MonoNowMs();
-            long effCd = AutoTuner.ComputeCooldownMs(skill.template.id, skill.coolDown, Config.AttackPaceMode);
-            long prevSkillMono = lastSkillAttackMonoMs.TryGetValue(skill.skillId, out long prevMono) ? prevMono : -1L;
-            if (!IsAttackPacedMono(monoNow, lastAttackMonoMs, prevSkillMono, minGlobalGap, effCd))
-                return;
-
-            bool soloZone = BossRadar.CountOtherPlayersInMap() == 0;
-            bool inWarmup = nowMs - ModHost.LastMapLoadedAt < 2000L;
-            long prevConfirmed = AutoTuner.ConfirmedHits;
-            long prevMissed = AutoTuner.MissedHits;
-            AutoTuner.OnAttackSent(nowMs, lastHitConfirmAtMs, effCd, isAuto, soloZone, inWarmup);
-            if (sameMob && lastAttackAtMs > 0)
-            {
-                if (AutoTuner.ConfirmedHits > prevConfirmed)
-                    sameMobMissCount = 0;
-                else if (AutoTuner.MissedHits > prevMissed)
-                    sameMobMissCount++;
-            }
-            else
-            {
-                sameMobMissCount = 0;
-            }
-            if (UpSmProCombatHelper.FireFastAttack(me, skill, target, attackPool, tdltStandStill, Config.FastAttackNoAnim, gameNowMs, lastAttackMobIds))
-            {
-                moveMobStuckTicks = 0;
-                foreach (int mid in lastAttackMobIds)
-                    recentAttackedMobs[mid] = nowMs;
-                if (recentAttackedMobs.Count > 32)
-                    PruneRecentAttackedMobs(nowMs);
-                lastTargetMobId = target.mobId;
-                lastAttackAtMs = nowMs;
-                lastAttackMonoMs = monoNow;
-                lastSkillAttackMonoMs[skill.skillId] = monoNow;
-                Stats.SyncConfirmedHits(AutoTuner.ConfirmedHits);
-                string modeTag = tdltBlink ? "TĐLT Tàn sát" : (tdltActive ? "TĐLT Đứng im" : "Up Chay");
-                string ksTag = ksActive ? $" · KS<{Config.KsSkipHpPct}%" : "";
-                SetStatus("TrainCombat", $"{modeTag}{ksTag} · {skill.template?.name ?? "Đánh"} ({effCd}ms)");
-            }
-        }
-
-        private void MaybeAntiAfk(Char me, long nowMs)
-        {
-            if (Config.AntiAfkMode == "off" || nowMs - lastAntiAfkAtMs < 45_000L) return;
-            lastAntiAfkAtMs = nowMs;
-            int nudgeX = System.Math.Clamp(me.cx + (me.cx > 100 ? -18 : 18), 24, System.Math.Max(24, TileMap.pxw - 24));
-            GameOps.TeleportTo(nudgeX, me.cy, snapFloor: true, maxHopPx: 48);
-        }
-
-        private bool CheckTargetsReached(Char me, long nowMs, out string reason)
-        {
-            reason = "";
-            if (Config.TargetPower > 0 && me.cPower >= Config.TargetPower)
-            {
-                reason = $"Đạt SM {ModHudRenderer.FormatCompact(me.cPower)} >= {ModHudRenderer.FormatCompact(Config.TargetPower)}";
-                return true;
-            }
-            if (Config.TargetGold > 0 && me.xu >= Config.TargetGold)
-            {
-                reason = $"Đạt Vàng {ModHudRenderer.FormatCompact(me.xu)} >= {ModHudRenderer.FormatCompact(Config.TargetGold)}";
-                return true;
-            }
-            if (Config.MaxOnlineMinutes > 0 && (nowMs - sessionStartedAtMs) >= Config.MaxOnlineMinutes * 60_000L)
-            {
-                reason = $"Đạt thời gian treo {Config.MaxOnlineMinutes} phút";
-                return true;
-            }
-            return false;
         }
 
         private void SetStatus(string fsm, string text)

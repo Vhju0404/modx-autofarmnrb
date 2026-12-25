@@ -212,12 +212,13 @@ func NormalizeSettings(cfg model.Settings) model.Settings {
 	if cfg.MinKeepStars < 1 || cfg.MinKeepStars > 8 {
 		cfg.MinKeepStars = def.MinKeepStars
 	}
-	cfg.PickItemIDs = normalizeIntList(cfg.PickItemIDs, 1, 9999)
+	cfg.PickItemIDs = normalizeIntList(cfg.PickItemIDs, 0, 9999)
 	cfg.NrbPouchItemIDs = normalizeIntList(cfg.NrbPouchItemIDs, 1, 9999)
 	if len(cfg.NrbPouchItemIDs) == 0 {
 		cfg.NrbPouchItemIDs = []int{model.ItemIDNrbPouchDefault}
 	}
 	cfg.TargetItemIDs = append([]int(nil), cfg.NrbPouchItemIDs...)
+	cfg.IgnorePickItemIDs = normalizeIgnorePickItemIDs(cfg.IgnorePickItemIDs, cfg.NrbPouchItemIDs)
 	cfg.DropItemIDs = normalizeDropItemIDs(cfg.DropItemIDs, cfg.NrbPouchItemIDs)
 	cfg.UseItemIDs = normalizeUseItemIDs(cfg.UseItemIDs, cfg.NrbPouchItemIDs)
 	if cfg.NrbTargetPouches < 0 || cfg.NrbTargetPouches > 99 {
@@ -390,6 +391,17 @@ func normalizeIntList(in []int, minV, maxV int) []int {
 	return out
 }
 
+func normalizeIgnorePickItemIDs(in []int, nrbPouchIDs []int) []int {
+	raw := normalizeIntList(in, 0, 9999)
+	out := make([]int, 0, len(raw))
+	for _, id := range raw {
+		if !model.IsNrbProtectedItemID(id, nrbPouchIDs) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func normalizeDropItemIDs(in []int, nrbPouchIDs []int) []int {
 	protected := map[int]bool{
 		model.ItemIDPorata1: true,
@@ -404,10 +416,11 @@ func normalizeDropItemIDs(in []int, nrbPouchIDs []int) []int {
 		193:                 true, // Capsule kỳ bí
 		194:                 true, // Capsule đặc biệt
 	}
-	raw := normalizeIntList(in, 1, 9999)
+	raw := normalizeIntList(in, 0, 9999)
 	out := make([]int, 0, len(raw))
 	for _, id := range raw {
-		if !protected[id] && !model.IsNrbProtectedItemID(id, nrbPouchIDs) {
+		isHighEquip := (id >= 555 && id <= 567) || (id >= 650 && id <= 662) || (id >= 691 && id <= 693) || (id >= 1048 && id <= 1062)
+		if !protected[id] && !isHighEquip && !model.IsNrbProtectedItemID(id, nrbPouchIDs) {
 			out = append(out, id)
 		}
 	}

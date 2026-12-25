@@ -426,3 +426,167 @@ func TestLateBoxSyncUpdatesSenderPreActionBeforeAssign(t *testing.T) {
 		t.Fatalf("expected late box sync to upgrade SenderPreAction to withdraw_items, got %+v", ag)
 	}
 }
+
+func TestEarlyStoreItemsAndStackableOverlapAvoidsOneSlotChoke(t *testing.T) {
+	hub := NewHub(func() time.Time { return time.Now() })
+	cfg := model.DefaultSettings()
+	cfg.TargetItemIDs = []int{1958, 457}
+	cfg.AutoStoreBox = true
+
+	r1 := model.Account{ID: "r1", Username: "kho1", Role: model.RoleReceiver, Server: "sv7", Enabled: true}
+	s1 := model.Account{ID: "s1", Username: "send1", Role: model.RoleSender, Server: "sv7", Enabled: true}
+	accs := []model.Account{r1, s1}
+
+	hub.OnInventorySynced(r1, socket.InventorySyncedPayload{
+		CharID: 9201, CharName: "Kho1", BagFree: 2, BoxFree: 15, BagMatchedQty: 50, BagMatchedSlots: 5,
+	}, accs, cfg)
+	eA := hub.OnInventorySynced(s1, socket.InventorySyncedPayload{
+		CharID: 6201, CharName: "Send1", BagMatchedQty: 60, BagMatchedSlots: 6, BagFree: 6,
+	}, accs, cfg)
+	rA := hasEffect(eA, EffectSendTradeAssign, "r1")
+	if rA == nil || rA.Assign.PreAction != "store_items" || rA.Assign.MaxSlots != 7 {
+		t.Fatalf("expected early store_items + MaxSlots=7 when BagFree=2 and Sender needs 6, got %+v", rA)
+	}
+
+	hub2 := NewHub(func() time.Time { return time.Now() })
+	hub2.OnInventorySynced(r1, socket.InventorySyncedPayload{
+		CharID: 9201, CharName: "Kho1", BagFree: 1, BoxFree: 0, BagMatchedQty: 10, BagMatchedSlots: 2,
+		BagStackableIDs: []int{1958, 457},
+	}, accs, cfg)
+	eB := hub2.OnInventorySynced(s1, socket.InventorySyncedPayload{
+		CharID: 6201, CharName: "Send1", BagMatchedQty: 20, BagMatchedSlots: 2, BagFree: 8,
+		BagStackableIDs: []int{1958, 457},
+	}, accs, cfg)
+	gB := hasEffect(eB, EffectSendTradeAssign, "s1")
+	if gB == nil || gB.Assign.MaxSlots != 3 {
+		t.Fatalf("expected stackable overlap credit MaxSlots=3 (1 free + 2 stacks), got %+v", gB)
+	}
+}
+
+func TestSenderDoesNotPingPongWithdrawWhenBagAlreadyHasFullRound(t *testing.T) {
+	hub := NewHub(func() time.Time { return time.Now() })
+	cfg := model.DefaultSettings()
+	cfg.TargetItemIDs = []int{1958}
+	cfg.ScanBox = true
+
+	r1 := model.Account{ID: "r1", Username: "kho1", Role: model.RoleReceiver, Server: "sv7", Enabled: true}
+	s1 := model.Account{ID: "s1", Username: "send1", Role: model.RoleSender, Server: "sv7", Enabled: true}
+	accs := []model.Account{r1, s1}
+
+	hub.OnInventorySynced(r1, socket.InventorySyncedPayload{CharID: 9301, CharName: "Kho1", BagFree: 12, BoxFree: 15}, accs, cfg)
+	eff := hub.OnInventorySynced(s1, socket.InventorySyncedPayload{
+		CharID: 6301, CharName: "Send1", BagMatchedQty: 8, BagMatchedSlots: 8, BoxMatchedQty: 5, BoxMatchedSlots: 5, BagFree: 2,
+	}, accs, cfg)
+	ag := hasEffect(eff, EffectSendTradeAssign, "s1")
+	if ag == nil || ag.Assign.PreAction != "none" {
+		t.Fatalf("expected PreAction=none when bag already holds full 8-slot trade round, got %+v", ag)
+	}
+}
+
+func TestMeetZoneFailedPropagatesAvoidZonesAndRejectsStaleRelock(t *testing.T) {
+	hub := NewHub(func() time.Time { return time.Now() })
+	cfg := model.DefaultSettings()
+	cfg.TargetItemIDs = []int{1958}
+
+	r1 := model.Account{ID: "r1", Username: "kho1", Role: model.RoleReceiver, Server: "sv7", Enabled: true}
+	s1 := model.Account{ID: "s1", Username: "send1", Role: model.RoleSender, Server: "sv7", Enabled: true}
+	accs := []model.Account{r1, s1}
+
+	hub.OnInventorySynced(r1, socket.InventorySyncedPayload{CharID: 9401, CharName: "Kho1", BagFree: 10, BoxFree: 10}, accs, cfg)
+	e1 := hub.OnInventorySynced(s1, socket.InventorySyncedPayload{CharID: 6401, CharName: "Send1", BagMatchedQty: 10, BagMatchedSlots: 1, BagFree: 10}, accs, cfg)
+	ag := hasEffect(e1, EffectSendTradeAssign, "s1")
+	if ag == nil {
+		t.Fatalf("expected initial assign")
+	}
+	sid := ag.SessionID
+
+	hub.OnMeetZoneLocked("r1", socket.MeetZoneLockedPayload{SessionID: sid, MeetMapID: 5, MeetZoneID: 7, ZonePlayers: 2, ZoneMax: 15}, accs, cfg)
+	eFail := hub.OnMeetZoneFailed("s1", socket.MeetZoneFailedPayload{SessionID: sid, MeetMapID: 5, MeetZoneID: 7, Reason: "ghost zone"}, accs, cfg)
+
+	zuR := hasEffect(eFail, EffectSendZoneUpdate, "r1")
+	zuS := hasEffect(eFail, EffectSendZoneUpdate, "s1")
+	if zuR == nil || zuR.ZoneUpdate.MeetZoneID != -1 || len(zuR.ZoneUpdate.AvoidZones) != 1 || zuR.ZoneUpdate.AvoidZones[0] != 7 {
+		t.Fatalf("expected receiver zone_update(-1, avoid=[7]), got %+v", zuR)
+	}
+	if zuS == nil || zuS.ZoneUpdate.MeetZoneID != -1 || len(zuS.ZoneUpdate.AvoidZones) != 1 || zuS.ZoneUpdate.AvoidZones[0] != 7 {
+		t.Fatalf("expected sender zone_update(-1, avoid=[7]), got %+v", zuS)
+	}
+
+	eStale := hub.OnMeetZoneLocked("r1", socket.MeetZoneLockedPayload{SessionID: sid, MeetMapID: 5, MeetZoneID: 7, ZonePlayers: 1, ZoneMax: 15}, accs, cfg)
+	zuRej := hasEffect(eStale, EffectSendZoneUpdate, "r1")
+	if zuRej == nil || zuRej.ZoneUpdate.MeetZoneID != -1 {
+		t.Fatalf("expected stale MeetZoneLocked(7) to be rejected back to -1, got %+v", zuRej)
+	}
+}
+
+func TestWaitCooldownExtendsGoDeadlineAndBagFullDisablesStackCredit(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	hub := NewHub(func() time.Time { return now })
+	cfg := model.DefaultSettings()
+	cfg.TargetItemIDs = []int{1958, 457}
+	cfg.TradeTimeoutSec = 100
+
+	r1 := model.Account{ID: "r1", Username: "kho1", Role: model.RoleReceiver, Server: "sv7", Enabled: true}
+	s1 := model.Account{ID: "s1", Username: "send1", Role: model.RoleSender, Server: "sv7", Enabled: true}
+	accs := []model.Account{r1, s1}
+
+	hub.OnInventorySynced(r1, socket.InventorySyncedPayload{
+		CharID: 9501, CharName: "Kho1", BagFree: 1, BoxFree: 0, BagMatchedSlots: 2, BagStackableIDs: []int{1958, 457},
+	}, accs, cfg)
+	e1 := hub.OnInventorySynced(s1, socket.InventorySyncedPayload{
+		CharID: 6501, CharName: "Send1", BagMatchedQty: 30, BagMatchedSlots: 3, BagFree: 8, BagStackableIDs: []int{1958, 457},
+	}, accs, cfg)
+	ag1 := hasEffect(e1, EffectSendTradeAssign, "s1")
+	if ag1 == nil || ag1.Assign.MaxSlots != 3 || len(ag1.Assign.StackPriorityIDs) != 2 {
+		t.Fatalf("expected initial MaxSlots=3 with 2 stack_priority_ids, got %+v", ag1)
+	}
+
+	hub.OnTradeProgress("s1", socket.TradeProgressPayload{
+		SessionID: ag1.SessionID, Stage: "wait_cooldown", ActualQty: 120,
+	}, accs, cfg)
+	now = now.Add(105 * time.Second)
+	eTick := hub.Tick(accs, cfg)
+	if hasEffect(eTick, EffectSendTradeCancel, "") != nil {
+		t.Fatalf("MUST NOT cancel session at 105s after wait_cooldown(120s) extended DeadlineTime!")
+	}
+
+	eFull := hub.OnTradeProgress("s1", socket.TradeProgressPayload{
+		SessionID: ag1.SessionID, Stage: "cancelled", Reason: "Hành trang đối phương không đủ chỗ chứa",
+	}, accs, cfg)
+	ag2 := hasEffect(eFull, EffectSendTradeAssign, "s1")
+	if ag2 == nil || ag2.Assign.MaxSlots != 1 || len(ag2.Assign.StackPriorityIDs) != 0 {
+		t.Fatalf("expected fallback MaxSlots=1 & empty stack_priority_ids after bag-full cancel, got %+v", ag2)
+	}
+}
+
+func TestPrepWithdrawRefreshesMaxSlotsAndStackPriorityBeforeTrade(t *testing.T) {
+	hub := NewHub(func() time.Time { return time.Now() })
+	cfg := model.DefaultSettings()
+	cfg.TargetItemIDs = []int{1958, 457}
+	cfg.ScanBox = true
+
+	r1 := model.Account{ID: "r1", Username: "kho1", Role: model.RoleReceiver, Server: "sv7", Enabled: true}
+	s1 := model.Account{ID: "s1", Username: "send1", Role: model.RoleSender, Server: "sv7", Enabled: true}
+	accs := []model.Account{r1, s1}
+
+	hub.OnInventorySynced(r1, socket.InventorySyncedPayload{
+		CharID: 9601, CharName: "Kho1", BagFree: 1, BoxFree: 0, BagMatchedSlots: 2,
+		BagStackableIDs: []int{1958, 457},
+	}, accs, cfg)
+	e1 := hub.OnInventorySynced(s1, socket.InventorySyncedPayload{
+		CharID: 6601, CharName: "Send1", BagMatchedQty: 0, BoxMatchedQty: 20, BoxMatchedSlots: 2, BagFree: 11,
+	}, accs, cfg)
+	ag1 := hasEffect(e1, EffectSendTradeAssign, "s1")
+	if ag1 == nil || ag1.Assign.PreAction != "withdraw_items" {
+		t.Fatalf("expected withdraw_items assign, got %+v", ag1)
+	}
+
+	ePrep := hub.OnInventorySynced(s1, socket.InventorySyncedPayload{
+		CharID: 6601, CharName: "Send1", BagMatchedQty: 20, BagMatchedSlots: 2, BoxMatchedQty: 0, BagFree: 9,
+		BagStackableIDs: []int{1958, 457}, Reason: "prep_withdraw_items",
+	}, accs, cfg)
+	agUpd := hasEffect(ePrep, EffectSendTradeAssign, "s1")
+	if agUpd == nil || agUpd.Assign.MaxSlots != 3 || len(agUpd.Assign.StackPriorityIDs) != 2 {
+		t.Fatalf("expected refreshed MaxSlots=3 & 2 stack_priority_ids after prep_withdraw_items, got %+v", agUpd)
+	}
+}

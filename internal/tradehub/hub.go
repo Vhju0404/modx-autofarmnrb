@@ -138,9 +138,14 @@ func (h *Hub) handleReceiverSyncedLocked(acc model.Account, inv socket.Inventory
 	rs.BagMatchedQty = inv.BagMatchedQty
 	rs.BagMatchedSlots = inv.BagMatchedSlots
 	rs.BoxMatchedQty = inv.BoxMatchedQty
+	prevBagFree := rs.BagFree
 	rs.BoxMatchedSlots = inv.BoxMatchedSlots
 	rs.BagFree = inv.BagFree
 	rs.BoxFree = inv.BoxFree
+	rs.BagStackIDs = append([]int(nil), inv.BagStackableIDs...)
+	if inv.BagFree > prevBagFree || inv.BagFree >= model.MaxTradeSlotsPerRound {
+		rs.DisableStackCredit = false
+	}
 
 	// LỚP KHÓA CHARID ACC NHẬN: kiểm tra ghim cứng hoặc tự khóa lần đầu
 	if inv.CharID <= 0 {
@@ -204,6 +209,26 @@ func (h *Hub) handleReceiverSyncedLocked(acc model.Account, inv socket.Inventory
 		return effects
 	}
 
+	// Nếu đang có phiên đã gán mà Acc Nhận vừa cất rương xong (prep_store_items) -> cập nhật lại MaxSlots/StackPriorityIDs thật cho Acc Chuyển!
+	if sid := h.receiverBusy[acc.ID]; sid != "" {
+		if sess, exists := h.sessions[sid]; exists && sess.AssignedSent && strings.HasPrefix(inv.Reason, "prep_") && sess.Session.Stage == "navigating" {
+			sess.RecvBagFree = rs.BagFree
+			sess.RecvBoxFree = rs.BoxFree
+			sess.RecvPreAction = "none"
+			var stackPrio []int
+			if !rs.DisableStackCredit {
+				stackPrio = intersectStackableIDs(sess.SenderBagStackIDs, rs.BagStackIDs)
+			}
+			newMax := computeRoundMaxSlots(rs.BagFree, rs.BoxFree, rs.BagMatchedSlots, "none", len(stackPrio))
+			if newMax != sess.MaxSlots || len(stackPrio) != len(sess.StackPriorityIDs) {
+				sess.MaxSlots = newMax
+				sess.StackPriorityIDs = stackPrio
+				sess.Session.PlannedSlots = newMax
+				effects = append(effects, h.buildAssignEffectsLocked(sess, settings)...)
+			}
+		}
+	}
+
 	// Nếu đang có phiên chờ Acc Nhận thức dậy & báo CharID -> bắn trade_assign ngay cho cả 2 bên!
 	if sid := h.receiverBusy[acc.ID]; sid != "" {
 		if sess, exists := h.sessions[sid]; exists && !sess.AssignedSent {
@@ -211,9 +236,27 @@ func (h *Hub) handleReceiverSyncedLocked(acc model.Account, inv socket.Inventory
 			sess.Session.ReceiverName = bestName(rs.CharName, acc.Username)
 			sess.RecvBagFree = rs.BagFree
 			sess.RecvBoxFree = rs.BoxFree
-			sess.RecvPreAction = decideReceiverPreAction(rs.BagFree, rs.BoxFree, rs.BagMatchedSlots, settings.AutoStoreBox)
-			sess.MaxSlots = computeRoundMaxSlots(rs.BagFree, rs.BoxFree, rs.BagMatchedSlots, sess.RecvPreAction)
+			senderNeed := sess.SenderBagSlots
+			if settings.ScanBox && sess.SenderBoxSlots > 0 && sess.SenderBagFree > 0 {
+				add := sess.SenderBoxSlots
+				if add > sess.SenderBagFree {
+					add = sess.SenderBagFree
+				}
+				senderNeed += add
+			}
+			sess.RecvPreAction = decideReceiverPreAction(rs.BagFree, rs.BoxFree, rs.BagMatchedSlots, senderNeed, settings.AutoStoreBox)
+			var stackPrio []int
+			if sess.RecvPreAction != "store_items" && !rs.DisableStackCredit {
+				stackPrio = intersectStackableIDs(sess.SenderBagStackIDs, rs.BagStackIDs)
+			}
+			sess.StackPriorityIDs = stackPrio
+			sess.MaxSlots = computeRoundMaxSlots(rs.BagFree, rs.BoxFree, rs.BagMatchedSlots, sess.RecvPreAction, len(stackPrio))
 			sess.Session.PlannedSlots = sess.MaxSlots
+			if shouldSenderWithdraw(settings.ScanBox, sess.SenderBagSlots, sess.SenderBoxQty, sess.SenderBagFree, sess.MaxSlots) {
+				sess.SenderPreAction = "withdraw_items"
+			} else {
+				sess.SenderPreAction = "none"
+			}
 			if sess.Session.GiverCharID > 0 && sess.Session.ReceiverCharID > 0 {
 				sess.AssignedSent = true
 				sess.Session.Stage = "navigating"
@@ -261,11 +304,26 @@ func (h *Hub) handleSenderSyncedLocked(acc model.Account, inv socket.InventorySy
 			sess.SenderBoxQty = inv.BoxMatchedQty
 			sess.SenderBoxSlots = inv.BoxMatchedSlots
 			sess.SenderBagFree = inv.BagFree
+			sess.SenderBagStackIDs = append([]int(nil), inv.BagStackableIDs...)
 			if !sess.AssignedSent {
-				if settings.ScanBox && inv.BoxMatchedQty > 0 && inv.BagFree > 0 {
+				if shouldSenderWithdraw(settings.ScanBox, inv.BagMatchedSlots, inv.BoxMatchedQty, inv.BagFree, sess.MaxSlots) {
 					sess.SenderPreAction = "withdraw_items"
 				} else {
 					sess.SenderPreAction = "none"
+				}
+			} else if strings.HasPrefix(inv.Reason, "prep_") {
+				if rs, ok := h.awakeReceivers[sess.ReceiverID]; ok && rs.Synced {
+					var stackPrio []int
+					if sess.RecvPreAction != "store_items" && !rs.DisableStackCredit {
+						stackPrio = intersectStackableIDs(sess.SenderBagStackIDs, rs.BagStackIDs)
+					}
+					newMax := computeRoundMaxSlots(rs.BagFree, rs.BoxFree, rs.BagMatchedSlots, sess.RecvPreAction, len(stackPrio))
+					if newMax > sess.MaxSlots || len(stackPrio) > len(sess.StackPriorityIDs) {
+						sess.MaxSlots = newMax
+						sess.StackPriorityIDs = stackPrio
+						sess.Session.PlannedSlots = newMax
+						effects = append(effects, h.buildAssignEffectsLocked(sess, settings)...)
+					}
 				}
 			}
 			if !sess.AssignedSent && sess.Session.GiverCharID > 0 && sess.Session.ReceiverCharID > 0 {
@@ -327,9 +385,10 @@ func (h *Hub) handleSenderSyncedLocked(acc model.Account, inv socket.InventorySy
 			BoxMatchedSlots: inv.BoxMatchedSlots,
 			EnqueuedAt:      h.now().UnixMilli(),
 		},
-		BagFree:    inv.BagFree,
-		BoxFree:    inv.BoxFree,
-		MatchedArr: inv.MatchedItems,
+		BagFree:     inv.BagFree,
+		BoxFree:     inv.BoxFree,
+		MatchedArr:  inv.MatchedItems,
+		BagStackIDs: append([]int(nil), inv.BagStackableIDs...),
 	}
 	if h.enqueueLocked(entry, false) {
 		effects = append(effects, Effect{

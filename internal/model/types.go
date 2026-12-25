@@ -163,7 +163,7 @@ type Settings struct {
 
 	// 2. Chế độ Train mượt & Combo 27 Skill
 	TrainMode          string  `json:"train_mode"`            // "tdlt" (dùng TĐLT) | "chay" (up chay không TĐLT)
-	TeleToMobTDLT      bool    `json:"tele_to_mob_tdlt"`      // Mặc định true: blink 1 gói không hoạt ảnh tàn sát cả khu (false = đứng 1 chỗ)
+	TeleToMobTDLT      bool    `json:"tele_to_mob_tdlt"`      // Mặc định false: đứng 1 chỗ đánh toàn map chuẩn up-sm-pro (nhanh nhất, 0 bước đi); true = blink sát quái
 	FastAttackNoAnim   bool    `json:"fast_attack_no_anim"`   // Xóa hoạt ảnh skillPaint, bắn thẳng gói
 	AttackPaceMode     string  `json:"attack_pace_mode"`      // "auto" (AIMD tự dò sát trần) | "safe_pc" (max 415ms, cd*1.2) | "turbo" (max 390ms, cd*1.1)
 	AttackSkillMode    string  `json:"attack_skill_mode"`     // "punch_only" | "melee_only" | "all" | "slots"
@@ -213,9 +213,11 @@ type Settings struct {
 	MinKeepStars       int   `json:"min_keep_stars"`
 	PickAll            bool  `json:"pick_all"`
 	PickItemIDs        []int `json:"pick_item_ids"`
-	AutoStoreHouse     bool  `json:"auto_store_house"`
-	AutoSellTrash      bool  `json:"auto_sell_trash"`
-	AutoDropItems      bool  `json:"auto_drop_items"`
+	IgnorePickItemIDs  []int `json:"ignore_pick_item_ids"` // Danh sách đen KHÔNG nhặt theo ID (chuẩn Mod DP, khóa bảo vệ Túi/Ngọc NRB)
+	AutoStoreHouse          bool  `json:"auto_store_house"`
+	AutoSellTrash           bool  `json:"auto_sell_trash"`
+	SellTrashSafetyMigrated bool  `json:"sell_trash_safety_migrated,omitempty"`
+	AutoDropItems           bool  `json:"auto_drop_items"`
 	DropItemIDs        []int `json:"drop_item_ids"`
 	AutoUseItems       bool  `json:"auto_use_items"`
 	UseItemIDs         []int `json:"use_item_ids"`
@@ -299,7 +301,7 @@ func DefaultSettings() Settings {
 		KilisAmuletMinutes:  0,
 
 		TrainMode:        "tdlt",
-		TeleToMobTDLT:    true,
+		TeleToMobTDLT:    false,
 		FastAttackNoAnim: true,
 		AttackPaceMode:   "auto",
 		AttackSkillMode:  "melee_only",
@@ -343,9 +345,11 @@ func DefaultSettings() Settings {
 		MinKeepStars:       3,
 		PickAll:            false,
 		PickItemIDs:        []int{77, 190, 457, 861},
-		AutoStoreHouse:     false,
-		AutoSellTrash:      true,
-		AutoDropItems:      false,
+		IgnorePickItemIDs:  []int{},
+		AutoStoreHouse:          false,
+		AutoSellTrash:           false,
+		SellTrashSafetyMigrated: true,
+		AutoDropItems:           false,
 		DropItemIDs:        []int{},
 		AutoUseItems:       false,
 		UseItemIDs:         []int{},

@@ -10,9 +10,9 @@ namespace Mod.UpSmPro
             int partnerX, int partnerY, int partnerFloorY, bool partnerTeleporting, long elapsedSeenMs)
         {
             bool inSky = partnerTeleporting || partnerY <= 24;
-            bool hovering = System.Math.Abs(partnerFloorY - partnerY) > 40;
-            bool waitLanding = (inSky || hovering) && elapsedSeenMs < 4000L;
-            if (!hovering || waitLanding)
+            bool hovering = !inSky && System.Math.Abs(partnerFloorY - partnerY) > 40;
+            bool waitLanding = (inSky || hovering) && elapsedSeenMs < 3000L;
+            if (inSky || !hovering || waitLanding)
                 return (partnerX, partnerFloorY, inSky && waitLanding);
             return (partnerX, partnerY, false);
         }
@@ -40,19 +40,22 @@ namespace Mod.UpSmPro
             if (scr?.zones == null || scr.numPlayer == null) return;
             int len = System.Math.Min(scr.zones.Length, scr.numPlayer.Length);
             int best = -1, minPl = int.MaxValue;
-            int fallback = -1, fbMinPl = int.MaxValue;
+            int fallbackClean = -1, fbCleanMin = int.MaxValue;
+            int fallbackAny = -1, fbAnyMin = int.MaxValue;
             for (int i = 0; i < len; i++)
             {
                 int zid = scr.zones[i];
                 int np = scr.numPlayer[i];
                 int mp = (scr.maxPlayer != null && i < scr.maxPlayer.Length) ? scr.maxPlayer[i] : 15;
                 if (mp > 0 && np >= mp - 1) continue;
-                if (zid >= 0 && np < fbMinPl) { fbMinPl = np; fallback = zid; }
+                if (zid >= 0 && zid != TileMap.zoneID && np < fbAnyMin) { fbAnyMin = np; fallbackAny = zid; }
+                if (_failedZones.Contains(zid)) continue;
+                if (zid >= 0 && np < fbCleanMin) { fbCleanMin = np; fallbackClean = zid; }
                 if (zid < 2) continue;
                 if (np == 0) { best = zid; break; }
                 if (np < minPl) { minPl = np; best = zid; }
             }
-            if (best < 0) best = fallback;
+            if (best < 0) best = fallbackClean >= 0 ? fallbackClean : fallbackAny;
             if (best >= 0) _queuedPickZone = best;
         }
 
@@ -123,6 +126,8 @@ namespace Mod.UpSmPro
                 _chestMenuSent = false;
                 _chestSkipSlots.Clear();
                 _chestLastSlot = -1;
+                _chestPendingSlot = -1;
+                _chestPendingSinceAt = 0;
                 _chestSlotTries = 0;
                 if (!MapRouter.Instance.IsBusy) MapRouter.Instance.GoTo(home);
                 _status = "Về nhà thao tác rương";
@@ -154,6 +159,7 @@ namespace Mod.UpSmPro
                     return;
                 }
                 _chestMenuSent = true;
+                _chestAt = now;
             }
             if (GameCanvas.menu != null && GameCanvas.menu.showMenu)
             {
@@ -175,40 +181,58 @@ namespace Mod.UpSmPro
             {
                 _lastChestSig = sig;
                 _lastChestProgressAt = now;
+                _chestPendingSlot = -1;
+                _chestPendingSinceAt = 0;
                 _chestLastSlot = -1;
                 _chestSlotTries = 0;
+                _chestSkipSlots.Clear();
+                _chestAt = now;
             }
-            bool timedOut = now - _arrivedHomeAt > 35000L || now - _lastChestProgressAt > 9000L;
+            bool timedOut = now - _arrivedHomeAt > 45000L || now - _lastChestProgressAt > 12000L;
             if (!timedOut)
             {
-                if (now - _chestAt < 650L) return;
-                _chestAt = now;
-
-                if (_active.PreAction == "withdraw_items")
+                bool isWithdraw = _active.PreAction == "withdraw_items";
+                sbyte actionType = (sbyte)(isWithdraw ? 0 : 1);
+                if (_chestPendingSlot >= 0)
                 {
-                    if (NrbInventory.CountFreeSlots(me?.arrItemBag) > 0)
+                    if (now - _chestPendingSinceAt < ChestAckTimeoutMs) return;
+                    _chestSlotTries++;
+                    if (_chestSlotTries >= 2)
                     {
-                        int slot = PickNextChestSlot(me?.arrItemBox, _active.TargetItemIds);
-                        if (slot >= 0)
-                        {
-                            Service.gI().getItem(0, (sbyte)slot);
-                            _status = "Rút Túi NRB từ rương ô #" + slot + "...";
-                            return;
-                        }
+                        _chestSkipSlots.Add(_chestPendingSlot);
+                        _chestPendingSlot = -1;
+                        _chestPendingSinceAt = 0;
+                        _chestLastSlot = -1;
+                        _chestSlotTries = 0;
+                    }
+                    else
+                    {
+                        _chestPendingSinceAt = now;
+                        _chestAt = now;
+                        Service.gI().getItem(actionType, (sbyte)_chestPendingSlot);
+                        _status = "Thử lại ô rương #" + _chestPendingSlot + "...";
+                        return;
                     }
                 }
-                else if (_active.PreAction == "store_items")
+
+                bool hasSpace = isWithdraw
+                    ? NrbInventory.CountFreeSlots(me?.arrItemBag) > 0
+                    : NrbInventory.CountFreeSlots(me?.arrItemBox) > 0;
+                int slot = hasSpace
+                    ? NrbInventory.FindFirstMatchedSlot(isWithdraw ? me?.arrItemBox : me?.arrItemBag, _active.TargetItemIds, _chestSkipSlots)
+                    : -1;
+                if (slot >= 0)
                 {
-                    if (NrbInventory.CountFreeSlots(me?.arrItemBox) > 0)
-                    {
-                        int slot = PickNextChestSlot(me?.arrItemBag, _active.TargetItemIds);
-                        if (slot >= 0)
-                        {
-                            Service.gI().getItem(1, (sbyte)slot);
-                            _status = "Cất Túi NRB vào rương ô #" + slot + "...";
-                            return;
-                        }
-                    }
+                    long settleMs = (_lastChestProgressAt == _arrivedHomeAt) ? ChestMenuSettleMs : ChestPostAckDelayMs;
+                    if (now - _chestAt < settleMs) return;
+                    _chestAt = now;
+                    _chestPendingSlot = slot;
+                    _chestPendingSinceAt = now;
+                    _chestLastSlot = slot;
+                    _chestSlotTries = 0;
+                    Service.gI().getItem(actionType, (sbyte)slot);
+                    _status = (isWithdraw ? "Rút Túi NRB từ rương ô #" : "Cất Túi NRB vào rương ô #") + slot + "...";
+                    return;
                 }
             }
             try
@@ -228,32 +252,6 @@ namespace Mod.UpSmPro
                 }
             }
             SetSub(NrbTradeSubState.NavMeetMap, "Ra điểm hẹn M" + _active.MeetMapId);
-        }
-
-        private int PickNextChestSlot(Item[] arr, IList<int> targetIds)
-        {
-            while (true)
-            {
-                int slot = NrbInventory.FindFirstMatchedSlot(arr, targetIds, _chestSkipSlots);
-                if (slot < 0) return -1;
-                if (slot == _chestLastSlot)
-                {
-                    _chestSlotTries++;
-                    if (_chestSlotTries >= 2)
-                    {
-                        _chestSkipSlots.Add(slot);
-                        _chestLastSlot = -1;
-                        _chestSlotTries = 0;
-                        continue;
-                    }
-                }
-                else
-                {
-                    _chestLastSlot = slot;
-                    _chestSlotTries = 1;
-                }
-                return slot;
-            }
         }
 
         private void TickNavMeetMap(long now)
@@ -312,6 +310,7 @@ namespace Mod.UpSmPro
             {
                 if (_zoneTries >= 5 && now - _zoneSwAt >= ZoneSwitchRetryMs)
                 {
+                    _failedZones.Add(_active.MeetZoneId);
                     _bridge?.SendMeetZoneFailed(_active.SessionId, _active.MeetMapId, _active.MeetZoneId, "Không vào được K" + _active.MeetZoneId);
                     _active.MeetZoneId = -1;
                     _zoneTries = 0;
@@ -325,7 +324,7 @@ namespace Mod.UpSmPro
             }
             if (!_active.IsZonePicker && now - _arrivedMeetAt < 4500L) { _status = "Chờ Acc Nhận chốt khu..."; return; }
             int others = GameScr.vCharInMap != null ? GameScr.vCharInMap.size() : 0;
-            if (TileMap.zoneID >= 2 && (others <= 6 || (_pendingPickZone == TileMap.zoneID && others < 12)))
+            if (TileMap.zoneID >= 2 && !_failedZones.Contains(TileMap.zoneID) && (others <= 6 || (_pendingPickZone == TileMap.zoneID && others < 12)))
             {
                 LockCurrentMeetZone();
                 return;
@@ -373,9 +372,13 @@ namespace Mod.UpSmPro
         {
             if (TileMap.mapID != _active.MeetMapId) { SetSub(NrbTradeSubState.NavMeetMap, "Quay lại điểm hẹn"); return; }
             if (_active.MeetZoneId >= 0 && TileMap.zoneID != _active.MeetZoneId) { SetSub(NrbTradeSubState.FindOrJoinZone, "Vào K" + _active.MeetZoneId); return; }
-            if (!EnsureGrounded(now)) { _status = "Hạ cánh K" + TileMap.zoneID + "..."; return; }
+            if (Char.isLoadingMap || Char.ischangingMap) { _status = "Đang tải K" + TileMap.zoneID + "..."; return; }
+            Char hoverCheck = _active.IsGiver ? GameScr.findCharInMap(_active.PartnerCharId) : null;
+            bool giverClimbingToHover = hoverCheck != null && !hoverCheck.isTeleport && hoverCheck.cy > 24 && _partnerSeenAt > 0 && now - _partnerSeenAt >= 3000L;
+            if (!giverClimbingToHover && !EnsureGrounded(now)) { _status = "Hạ cánh K" + TileMap.zoneID + "..."; return; }
 
             Char me = GameOps.Me;
+            long ghostLimit = _active.IsZonePicker ? GhostZonePickerTimeoutMs : GhostZoneTimeoutMs;
             if (!_active.IsGiver)
             {
                 if (me != null && TileMap.pxw > 240 && (me.cx < 84 || me.cx > TileMap.pxw - 84))
@@ -391,27 +394,32 @@ namespace Mod.UpSmPro
                     return;
                 }
                 Char pRecv = GameScr.findCharInMap(_active.PartnerCharId);
-                if (pRecv != null && !_sentArrived) { _sentArrived = true; _bridge?.SendTradeProgress(_active.SessionId, "arrived", 0, null, 0, 0, 0, 0, 0, 0, 0, ""); }
-                _status = pRecv != null
-                    ? ("Chờ #" + _active.PartnerCharId + " mời GD (K" + TileMap.zoneID + ")")
-                    : ("Đợi #" + _active.PartnerCharId + " K" + TileMap.zoneID);
+                if (pRecv != null)
+                {
+                    if (_partnerSeenAt == 0) _partnerSeenAt = now;
+                    if (!_sentArrived) { _sentArrived = true; _bridge?.SendTradeProgress(_active.SessionId, "arrived", 0, null, 0, 0, 0, 0, 0, 0, 0, ""); }
+                    _status = "Chờ #" + _active.PartnerCharId + " mời GD (K" + TileMap.zoneID + ")";
+                    return;
+                }
+                if (_active.MeetZoneId >= 0 && _partnerSeenAt == 0 && now >= _tradeBlockedUntilMs && now - _subEnteredAt >= ghostLimit)
+                {
+                    TriggerGhostZoneSwitch("Khu K" + TileMap.zoneID + " lag không thấy #" + _active.PartnerCharId + " — đổi khu khác");
+                    return;
+                }
+                _status = "Đợi #" + _active.PartnerCharId + " K" + TileMap.zoneID;
                 return;
             }
 
             Char partner = GameScr.findCharInMap(_active.PartnerCharId);
             if (partner == null)
             {
-                if (!_active.IsZonePicker && _active.MeetZoneId >= 0 && _partnerSeenAt == 0 && now - _subEnteredAt >= GhostZoneTimeoutMs)
+                if (_active.MeetZoneId >= 0 && _partnerSeenAt == 0 && now >= _tradeBlockedUntilMs && now - _subEnteredAt >= ghostLimit)
                 {
-                    _bridge?.SendMeetZoneFailed(_active.SessionId, _active.MeetMapId, _active.MeetZoneId, "Khu K" + TileMap.zoneID + " lag không thấy #" + _active.PartnerCharId + " — đổi khu khác");
-                    _active.MeetZoneId = -1;
-                    _zoneTries = 0;
-                    _pendingPickZone = -1;
-                    _queuedPickZone = -1;
-                    SetSub(NrbTradeSubState.FindOrJoinZone, "Lag khu -> đổi khu khác");
+                    TriggerGhostZoneSwitch("Khu K" + TileMap.zoneID + " lag không thấy #" + _active.PartnerCharId + " — đổi khu khác");
                     return;
                 }
                 _partnerSeenAt = 0;
+                _inviteTries = 0;
                 _status = "Đợi #" + _active.PartnerCharId + " K" + TileMap.zoneID;
                 return;
             }
@@ -435,13 +443,46 @@ namespace Mod.UpSmPro
             {
                 try { Service.gI().charMove(); } catch { }
             }
-            if (now - _lastInviteAt >= 2500L)
+            if (now < _tradeBlockedUntilMs)
+            {
+                long rem = (_tradeBlockedUntilMs - now + 999L) / 1000L;
+                _status = "Chờ server mở GD (còn " + rem + "s)...";
+                return;
+            }
+            if (_lastTradeFinishedAt > 0 && now - _lastTradeFinishedAt < PostTradeInviteCooldownMs)
+            {
+                _status = "Nghỉ nhịp sau lượt GD trước...";
+                return;
+            }
+            if (_inviteTries >= MaxUnacceptedInvites && now - _lastInviteAt >= InviteIntervalMs)
+            {
+                TriggerGhostZoneSwitch("Mời GD #" + _active.PartnerCharId + " " + _inviteTries + " lần không mở bảng (lỗi ẩn NV) — đổi khu khác");
+                return;
+            }
+            if (now - _lastInviteAt >= InviteIntervalMs)
             {
                 _lastInviteAt = now;
+                _inviteTries++;
                 Service.gI().giaodich(0, _active.PartnerCharId, -1, -1);
                 if (!_sentInvited) { _sentInvited = true; _bridge?.SendTradeProgress(_active.SessionId, "invited", 0, null, 0, 0, 0, 0, 0, 0, 0, ""); }
             }
-            _status = "Mời GD #" + _active.PartnerCharId;
+            _status = "Mời GD #" + _active.PartnerCharId + " [" + _inviteTries + "/" + MaxUnacceptedInvites + "]";
+        }
+
+        private void TriggerGhostZoneSwitch(string reason)
+        {
+            int failedZ = _active.MeetZoneId >= 0 ? _active.MeetZoneId : TileMap.zoneID;
+            if (failedZ >= 0) _failedZones.Add(failedZ);
+            if (TileMap.zoneID >= 0) _failedZones.Add(TileMap.zoneID);
+            _bridge?.SendMeetZoneFailed(_active.SessionId, _active.MeetMapId, failedZ, reason);
+            _active.MeetZoneId = -1;
+            _zoneLockedSent = false;
+            _zoneTries = 0;
+            _pendingPickZone = -1;
+            _queuedPickZone = -1;
+            _partnerSeenAt = 0;
+            _inviteTries = 0;
+            SetSub(NrbTradeSubState.FindOrJoinZone, "Lag khu -> đổi khu khác");
         }
     }
 }

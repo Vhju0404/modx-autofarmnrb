@@ -3,7 +3,11 @@ window.TAB_STATS = {
   render() {
     const el = document.getElementById("tab-stats");
     if (!el) return;
-    const { accounts = [], summary = {}, settings = {}, trade_history = [] } = APP_STATE.snapshot;
+    const snap = APP_STATE.snapshot || {};
+    const accounts = Array.isArray(snap.accounts) ? snap.accounts : [];
+    const summary = snap.summary || {};
+    const settings = snap.settings || {};
+    const trade_history = Array.isArray(snap.trade_history) ? snap.trade_history : [];
 
     const totalSuccessTrades = trade_history.filter((h) => h.status === "success").length;
     const totalSuccessQty = trade_history

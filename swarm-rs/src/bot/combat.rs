@@ -7,6 +7,7 @@ use crate::proto::codec::Packet;
 use crate::proto::tx;
 use crate::state::{ItemSlot, MobState, SessionState};
 use crate::text::fold_vi;
+use crate::world::nav_move::teleport_to_capped;
 use crate::world::shared::{SharedWorld, SkillMeta};
 
 pub const PUNCH_SKILL_IDS: &[i8] = &[0, 2, 4, 17];
@@ -36,6 +37,14 @@ pub fn mob_hp_permille(hp: i64, max_hp: i64) -> i64 {
     (((hp as i128) * 1000) / (max_hp as i128)).clamp(0, 1000) as i64
 }
 
+/// Tọa độ gốc server của quái (`x_first`, `y_first`) khớp 1-1 với C# `UpSmProCombatHelper.MobAnchor`.
+pub fn mob_anchor(m: &MobState) -> (i16, i16) {
+    (
+        if m.x_first > 0 { m.x_first } else { m.x },
+        if m.y_first > 0 { m.y_first } else { m.y },
+    )
+}
+
 pub fn pick_best_mob_ks<'a>(
     st: &SessionState,
     ks_mobs: &[&'a MobState],
@@ -45,23 +54,29 @@ pub fn pick_best_mob_ks<'a>(
     let in_range = ks_mobs
         .iter()
         .copied()
-        .filter(|m| (st.cx - m.x).abs() <= rx && (st.cy - m.y).abs() <= ry)
+        .filter(|m| {
+            let (mx, my) = mob_anchor(m);
+            (st.cx - mx).abs() <= rx && (st.cy - my).abs() <= ry
+        })
         .max_by_key(|m| {
-            let dist = (st.cx - m.x).abs() as i64 + (st.cy - m.y).abs() as i64;
+            let (mx, my) = mob_anchor(m);
+            let dist = (st.cx - mx).abs() as i64 + (st.cy - my).abs() as i64;
             mob_hp_permille(m.hp, m.max_hp) * 100_000 - dist
         });
     if in_range.is_some() {
         return in_range;
     }
     ks_mobs.iter().copied().max_by_key(|m| {
-        let dist = (st.cx - m.x).abs() as i64 + (st.cy - m.y).abs() as i64;
+        let (mx, my) = mob_anchor(m);
+        let dist = (st.cx - mx).abs() as i64 + (st.cy - my).abs() as i64;
         mob_hp_permille(m.hp, m.max_hp) * 100_000 - dist
     })
 }
 
 pub fn pick_lowest_hp_mob<'a>(st: &SessionState, mobs: &[&'a MobState]) -> Option<&'a MobState> {
     mobs.iter().copied().min_by_key(|m| {
-        let dist = (st.cx - m.x).abs() as i64 + (st.cy - m.y).abs() as i64;
+        let (mx, my) = mob_anchor(m);
+        let dist = (st.cx - mx).abs() as i64 + (st.cy - my).abs() as i64;
         (m.hp, dist)
     })
 }
@@ -301,12 +316,19 @@ pub fn is_mob_allowed(m: &MobState, p: &TrainProfile, world: &Arc<SharedWorld>) 
 }
 
 pub fn has_any_mob_in_range(st: &SessionState, mobs: &[&MobState], rx: i16, ry: i16) -> bool {
-    mobs.iter().any(|m| (st.cx - m.x).abs() <= rx && (st.cy - m.y).abs() <= ry)
+    mobs.iter().any(|m| {
+        let (mx, my) = mob_anchor(m);
+        (st.cx - mx).abs() <= rx && (st.cy - my).abs() <= ry
+    })
 }
 
 fn count_neighbors(center: &MobState, mobs: &[&MobState], rx: i16, ry: i16) -> i64 {
+    let (cx, cy) = mob_anchor(center);
     mobs.iter()
-        .filter(|o| (o.x - center.x).abs() <= rx && (o.y - center.y).abs() <= ry)
+        .filter(|o| {
+            let (ox, oy) = mob_anchor(o);
+            (ox - cx).abs() <= rx && (oy - cy).abs() <= ry
+        })
         .count() as i64
 }
 
@@ -317,29 +339,47 @@ pub fn pick_best_mob<'a>(
     ry: i16,
     tdlt_instant_blink: bool,
 ) -> Option<&'a MobState> {
-    // Pha 1: Ưu tiên quái ĐANG TRONG TẦM ĐÁNH (0 bước di chuyển, ăn cụm đông + dứt điểm quái mất máu)
+    // Pha 1: Ưu tiên quái ĐANG TRONG TẦM ĐÁNH (ăn cụm đông + ưu tiên dứt điểm quái 1HP/mất máu)
     let in_range = mobs
         .iter()
         .copied()
-        .filter(|m| (st.cx - m.x).abs() <= rx && (st.cy - m.y).abs() <= ry)
+        .filter(|m| {
+            let (mx, my) = mob_anchor(m);
+            (st.cx - mx).abs() <= rx && (st.cy - my).abs() <= ry
+        })
         .max_by_key(|m| {
+            let (mx, my) = mob_anchor(m);
             let cluster = count_neighbors(m, mobs, rx, ry);
-            let hp_bonus = if m.max_hp > 0 && m.hp < m.max_hp { 150 } else { 0 };
-            let dist = (st.cx - m.x).abs() as i64 + (st.cy - m.y).abs() as i64;
+            let hp_bonus = if m.hp <= 1 {
+                2000
+            } else if m.max_hp > 0 && m.hp < m.max_hp {
+                600
+            } else {
+                0
+            };
+            let dist = (st.cx - mx).abs() as i64 + (st.cy - my).abs() as i64;
             cluster * 500 + hp_bonus - dist
         });
     if in_range.is_some() {
         return in_range;
     }
 
-    // Pha 2: Hết quái trong tầm -> quét mượt theo cụm gần nhất (không blink bật qua lại 700px khắp map)
+    // Pha 2: Hết quái trong tầm -> ưu tiên dứt điểm quái 1HP/mất máu, rồi quét mượt theo cụm gần nhất
     mobs.iter().copied().max_by_key(|m| {
-        let dist = (st.cx - m.x).abs() as i64 + (st.cy - m.y).abs() as i64;
+        let (mx, my) = mob_anchor(m);
+        let dist = (st.cx - mx).abs() as i64 + (st.cy - my).abs() as i64;
         let cluster = count_neighbors(m, mobs, rx, ry);
-        if tdlt_instant_blink {
-            cluster * 320 - dist
+        let hp_bonus = if m.hp <= 1 {
+            1200
+        } else if m.max_hp > 0 && m.hp < m.max_hp {
+            350
         } else {
-            cluster * 90 - dist
+            0
+        };
+        if tdlt_instant_blink {
+            cluster * 320 + hp_bonus - dist
+        } else {
+            cluster * 90 + hp_bonus - dist
         }
     })
 }
@@ -414,7 +454,8 @@ pub fn fire_fast_attack(
             if m.mob_id == primary.mob_id {
                 continue;
             }
-            if !tdlt_wide && ((m.x - st.cx).abs() > rx + 8 || (m.y - st.cy).abs() > ry + 6) {
+            let (mx, my) = mob_anchor(m);
+            if !tdlt_wide && ((mx - st.cx).abs() > rx + 8 || (my - st.cy).abs() > ry + 6) {
                 continue;
             }
             ids.push(m.mob_id);
@@ -499,6 +540,10 @@ pub fn should_pick_ground_item(template_id: i16, itype: i8, p: &TrainProfile) ->
     let is_gem = template_id == 77 || template_id == 861;
     let is_gold = matches!(template_id, 188..=190) || itype == 9;
     let is_nrb = crate::bot::nrb_inventory::is_nrb_protected_id(template_id, &p.nrb_pouch_item_ids);
+    // Danh sách KHÔNG nhặt theo ID (kiểu Mod DP): kiểm tra trước PickAll/KeepAllSkh/Vàng/PickItemIds; riêng Túi/NRB luôn được bảo vệ!
+    if !is_nrb && p.ignore_pick_item_ids.contains(&template_id) {
+        return (false, false, false, true);
+    }
     let is_rare = template_id == ITEM_GOLD_BAR || is_nrb;
     let is_equip = (0..=4).contains(&itype);
     // Chống vòng lặp vứt xong lại nhặt lên: nếu ID nằm trong danh sách tự vứt (không phải đồ bảo vệ/hiếm) -> bỏ qua!
@@ -522,11 +567,27 @@ pub fn should_pick_ground_item(template_id: i16, itype: i8, p: &TrainProfile) ->
 }
 
 pub fn is_skh_slot(it: &ItemSlot) -> bool {
-    it.options.iter().any(|o| (127..=144).contains(&o.id) || (210..=215).contains(&o.id))
+    it.options.iter().any(|o| {
+        (127..=144).contains(&o.id)
+            || (210..=215).contains(&o.id)
+            || (233..=234).contains(&o.id)
+            || (237..=248).contains(&o.id)
+            || o.id == 254
+    })
 }
 
 pub fn item_star_count(it: &ItemSlot) -> i32 {
     it.options.iter().find(|o| o.id == 107).map(|o| o.param).unwrap_or(0)
+}
+
+/// Chờ ổn định 350ms ngay sau RESET_POINT (khớp C# GameOps.IsResetPointSettling).
+pub fn is_reset_point_settling(last_reset_point_ms: i64, now_ms: i64) -> bool {
+    last_reset_point_ms > 0 && now_ms - last_reset_point_ms < 350
+}
+
+/// Khóa tạm blink TĐLT 8s chỉ khi dính >= 2 RESET_POINT trong cửa sổ 15s (khớp C# GameOps.IsTdltBlinkPaused).
+pub fn is_tdlt_blink_paused(recent_reset_point_count: u32, last_reset_point_ms: i64, now_ms: i64) -> bool {
+    last_reset_point_ms > 0 && recent_reset_point_count >= 2 && now_ms - last_reset_point_ms < 8_000
 }
 
 pub fn step_tdlt_blink(
@@ -538,8 +599,10 @@ pub fn step_tdlt_blink(
     now_ms: i64,
     out_pkts: &mut Vec<Packet>,
 ) -> bool {
-    let blink_paused = st.reset_point_count >= 2 && now_ms - st.last_reset_point_ms < 8_000;
-    if blink_paused {
+    if is_reset_point_settling(st.last_reset_point_ms, now_ms) {
+        return false;
+    }
+    if is_tdlt_blink_paused(st.recent_reset_point_count, st.last_reset_point_ms, now_ms) {
         return step_move_bounded(st, last_move_ms, dst_x, dst_y, 108, snap_floor, now_ms, out_pkts);
     }
     if now_ms - *last_move_ms < 90 {
@@ -555,6 +618,9 @@ pub fn step_tdlt_blink(
             ny = grid.find_floor_y(&st.tile_types, nx, ny);
         }
     }
+    if st.cx == nx && st.cy == ny && st.cx_send == nx && st.cy_send == ny {
+        return true;
+    }
     st.cdir = if nx >= st.cx { 1 } else { -1 };
     st.cx = nx;
     st.cy = ny;
@@ -564,6 +630,7 @@ pub fn step_tdlt_blink(
     true
 }
 
+/// Di chuyển có giới hạn bước + BFS địa hình chuẩn 1-1 `GameOps.TeleportTo` (chống kẹt bậc cao M10 / dốc / RESET_POINT).
 pub fn step_move_bounded(
     st: &mut SessionState,
     last_move_ms: &mut i64,
@@ -574,25 +641,19 @@ pub fn step_move_bounded(
     now_ms: i64,
     out_pkts: &mut Vec<Packet>,
 ) -> bool {
-    if now_ms - *last_move_ms < 95 {
+    if is_reset_point_settling(st.last_reset_point_ms, now_ms) {
+        return false;
+    }
+    if *last_move_ms > 0 && now_ms - *last_move_ms < 95 {
         return false;
     }
     *last_move_ms = now_ms;
-    let dx = (dst_x - st.cx).clamp(-max_hop, max_hop);
-    let dy = (dst_y - st.cy).clamp(-max_hop, max_hop);
-    let nx = (st.cx + dx).max(24);
-    let mut ny = (st.cy + dy).max(24);
-    if snap_floor {
-        if let Some(grid) = &st.map_grid {
-            ny = grid.find_floor_y(&st.tile_types, nx, ny);
-        }
-    }
-    st.cdir = if nx >= st.cx { 1 } else { -1 };
-    st.cx = nx;
-    st.cy = ny;
-    st.cx_send = nx;
-    st.cy_send = ny;
-    out_pkts.push(tx::char_move(!snap_floor, nx, Some(ny)));
+    let eff_hop = if is_tdlt_blink_paused(st.recent_reset_point_count, st.last_reset_point_ms, now_ms) {
+        max_hop.min(64)
+    } else {
+        max_hop
+    };
+    let _arrived = teleport_to_capped(st, dst_x, dst_y, snap_floor, eff_hop, out_pkts);
     true
 }
 
@@ -645,6 +706,18 @@ mod tests {
         assert!(w_gold && !slot_gold);
         let (w_nrb, rare_nrb, _, slot_nrb) = should_pick_ground_item(1958, 27, &p);
         assert!(w_nrb && rare_nrb && slot_nrb);
+    }
+
+    #[test]
+    fn ignore_pick_item_ids_blocks_even_with_pick_all_but_keeps_nrb() {
+        let mut p = TrainProfile::default();
+        p.pick_all = true;
+        p.auto_pick_gold = true;
+        p.ignore_pick_item_ids = vec![225, 190, 1958, 925];
+        assert!(!should_pick_ground_item(225, 27, &p).0);
+        assert!(!should_pick_ground_item(190, 9, &p).0);
+        assert!(should_pick_ground_item(1958, 27, &p).0);
+        assert!(should_pick_ground_item(925, 27, &p).0);
     }
 
     #[test]

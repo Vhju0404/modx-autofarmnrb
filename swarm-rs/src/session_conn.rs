@@ -241,8 +241,8 @@ pub fn apply_server_cmd(
         HubCommand::CaptureGoback => fsm.capture_goback(st),
         HubCommand::CaptchaAnswer(ans) => fsm.submit_captcha_answer(ans),
         HubCommand::TradeAssign(a) => fsm.handle_trade_assign(a, st, world, now_ms),
-        HubCommand::TradeZoneUpdate { session_id, meet_map_id, meet_zone_id } => {
-            fsm.handle_trade_zone_update(&session_id, meet_map_id, meet_zone_id, st.zone_id, now_ms);
+        HubCommand::TradeZoneUpdate { session_id, meet_map_id, meet_zone_id, avoid_zones } => {
+            fsm.handle_trade_zone_update(&session_id, meet_map_id, meet_zone_id, &avoid_zones, st.zone_id, now_ms);
         }
         HubCommand::TradeCancel { session_id, reason } => {
             fsm.handle_trade_cancel(&session_id, &reason, st, out_pkts);

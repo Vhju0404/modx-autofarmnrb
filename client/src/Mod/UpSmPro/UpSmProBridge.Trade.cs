@@ -20,6 +20,7 @@ namespace Mod.UpSmPro
             int bagFree = inGame ? NrbInventory.CountFreeSlots(me.arrItemBag) : 0;
             int boxFree = inGame ? NrbInventory.CountFreeSlots(me.arrItemBox) : 0;
             var matched = inGame ? NrbInventory.SummarizeMatched(me.arrItemBag, me.arrItemBox, pouchIds, cfg?.ScanBox ?? true) : new List<MatchedItemStat>();
+            var stackIds = inGame ? NrbInventory.CollectBagStackableIds(me.arrItemBag, pouchIds) : new List<int>();
 
             using var ms = new MemoryStream(1024);
             using (var w = new Utf8JsonWriter(ms))
@@ -39,6 +40,12 @@ namespace Mod.UpSmPro
                 w.WriteNumber("bag_free", bagFree);
                 w.WriteNumber("box_free", boxFree);
                 WriteMatchedItems(w, "matched_items", matched);
+                if (stackIds.Count > 0)
+                {
+                    w.WriteStartArray("bag_stackable_ids");
+                    for (int i = 0; i < stackIds.Count; i++) w.WriteNumberValue(stackIds[i]);
+                    w.WriteEndArray();
+                }
                 w.WriteBoolean("storage_full", storageFull);
                 w.WriteBoolean("bag_blocked_full", bagBlockedFull);
                 w.WriteBoolean("ready_to_sleep", false);

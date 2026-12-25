@@ -71,9 +71,16 @@ func (s *Store) LoadAll() error {
 		rawSettings.CaptchaAPIKey, _ = decryptSecret(s.vaultKey, rawSettings.CaptchaAPIKey)
 		rawSettings.TelegramToken, _ = decryptSecret(s.vaultKey, rawSettings.TelegramToken)
 		rawSettings.FlashProxy.Key, _ = decryptSecret(s.vaultKey, rawSettings.FlashProxy.Key)
+		migrated := false
+		if !rawSettings.SellTrashSafetyMigrated {
+			// Migration an toàn v1.0.4: tắt cờ AutoSellTrash từng bật mặc định ở v1.0.0–v1.0.3
+			rawSettings.AutoSellTrash = false
+			rawSettings.SellTrashSafetyMigrated = true
+			migrated = true
+		}
 		norm := NormalizeSettings(rawSettings)
 		s.Settings = norm
-		if !reflect.DeepEqual(norm, rawSettings) {
+		if migrated || !reflect.DeepEqual(norm, rawSettings) {
 			_ = s.saveSettingsLocked()
 		}
 	}
@@ -100,7 +107,9 @@ func (s *Store) LoadAll() error {
 func (s *Store) GetTradeHistory() []model.TradeHistoryRecord {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]model.TradeHistoryRecord(nil), s.TradeHistory...)
+	out := make([]model.TradeHistoryRecord, len(s.TradeHistory))
+	copy(out, s.TradeHistory)
+	return out
 }
 
 func (s *Store) AppendTradeHistory(rec model.TradeHistoryRecord) error {
@@ -127,6 +136,7 @@ func (s *Store) GetSettings() model.Settings {
 	cp.AttackSkillIDs = append([]int(nil), s.Settings.AttackSkillIDs...)
 	cp.CharmItemIDs = append([]int(nil), s.Settings.CharmItemIDs...)
 	cp.PickItemIDs = append([]int(nil), s.Settings.PickItemIDs...)
+	cp.IgnorePickItemIDs = append([]int(nil), s.Settings.IgnorePickItemIDs...)
 	cp.DropItemIDs = append([]int(nil), s.Settings.DropItemIDs...)
 	cp.UseItemIDs = append([]int(nil), s.Settings.UseItemIDs...)
 	cp.NrbPouchItemIDs = append([]int(nil), s.Settings.NrbPouchItemIDs...)
@@ -137,6 +147,7 @@ func (s *Store) GetSettings() model.Settings {
 func (s *Store) SaveSettings(cfg model.Settings) (model.Settings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	cfg.SellTrashSafetyMigrated = true
 	s.Settings = NormalizeSettings(cfg)
 	if err := s.saveSettingsLocked(); err != nil {
 		return model.Settings{}, err
@@ -155,7 +166,9 @@ func (s *Store) saveSettingsLocked() error {
 func (s *Store) GetServers() []model.ServerConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]model.ServerConfig(nil), s.Servers...)
+	out := make([]model.ServerConfig, len(s.Servers))
+	copy(out, s.Servers)
+	return out
 }
 
 // syncOfficialServersLocked tự bổ sung đủ 21 server TeaMobi v250 và vá cổng cũ (sv13/sv14) mà vẫn giữ server tùy chỉnh.
@@ -221,7 +234,9 @@ func (s *Store) SaveServers(list []model.ServerConfig) error {
 func (s *Store) GetProxies() []model.ProxyItem {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]model.ProxyItem(nil), s.Proxies...)
+	out := make([]model.ProxyItem, len(s.Proxies))
+	copy(out, s.Proxies)
+	return out
 }
 
 func (s *Store) SaveProxies(list []model.ProxyItem) error {
@@ -234,7 +249,9 @@ func (s *Store) SaveProxies(list []model.ProxyItem) error {
 func (s *Store) GetAccounts() []model.Account {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]model.Account(nil), s.Accounts...)
+	out := make([]model.Account, len(s.Accounts))
+	copy(out, s.Accounts)
+	return out
 }
 
 func (s *Store) GetAccountByID(id string) (model.Account, bool) {
