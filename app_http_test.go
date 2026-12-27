@@ -68,16 +68,30 @@ func TestHTTPAPIContract(t *testing.T) {
 		t.Fatalf("POST /api/proxies/import code=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 5. Save settings with FlashProxy key and verify rotate works offline
+	// 5. Save settings with FlashProxy key + Santa TĐLT 1524 and verify roundtrip + rotate
 	cfg := app.Store.GetSettings()
 	cfg.FlashProxy.Enabled = true
 	cfg.FlashProxy.Key = "fluser:flpass"
 	cfg.FlashProxy.Package = "lite"
+	cfg.TdltItemId = 1524
 	cfgBytes, _ := json.Marshal(cfg)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/settings", bytes.NewReader(cfgBytes)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/settings code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/settings code=%d", rec.Code)
+	}
+	var gotCfg struct {
+		Settings struct {
+			TdltItemId int `json:"tdlt_item_id"`
+		} `json:"settings"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &gotCfg); err != nil || gotCfg.Settings.TdltItemId != 1524 {
+		t.Fatalf("expected tdlt_item_id=1524 after roundtrip, got %d err=%v", gotCfg.Settings.TdltItemId, err)
 	}
 
 	rotBody := bytes.NewBufferString(`{"account_id":"` + snap.Accounts[0].Account.ID + `"}`)

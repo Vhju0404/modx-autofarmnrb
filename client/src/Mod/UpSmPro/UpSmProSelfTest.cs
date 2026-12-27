@@ -491,6 +491,47 @@ namespace Mod.UpSmPro
                 && UpSmProCombatHelper.ShouldResyncFlyingOnMiss(true, true, 1)
                 && !UpSmProCombatHelper.ShouldResyncFlyingOnMiss(false, true, 1)
                 && !UpSmProCombatHelper.ShouldResyncFlyingOnMiss(true, true, 0));
+
+            // 19. Santa TDLT 3 goi (521=20p/1n, 1523=200p/9n, 1524=500p/22n): normalize whitelist, gem cost guard & alt spec buyType
+            var tdltCfg2 = new UpSmProConfig();
+            using (var dTdlt2 = JsonDocument.Parse("{\"settings\":{\"auto_buy_tdlt\":true,\"tdlt_item_id\":1523}}"))
+                tdltCfg2.ApplyWrapper(dTdlt2.RootElement);
+            var tdltCfg3 = new UpSmProConfig();
+            using (var dTdlt3 = JsonDocument.Parse("{\"settings\":{\"auto_buy_tdlt\":true,\"tdlt_item_id\":1524}}"))
+                tdltCfg3.ApplyWrapper(dTdlt3.RootElement);
+            var tdltCfgBad = new UpSmProConfig();
+            using (var dTdltBad = JsonDocument.Parse("{\"settings\":{\"auto_buy_tdlt\":true,\"tdlt_item_id\":999}}"))
+                tdltCfgBad.ApplyWrapper(dTdltBad.RootElement);
+            var meSanta3 = new Char
+            {
+                luong = 4,
+                luongKhoa = 30,
+                arrItemShop = new[]
+                {
+                    new[]
+                    {
+                        new Item { template = new ItemTemplate(521, 27, 3, "Tự động luyện tập", "", 0, 0, 0, 0, false), buyGold = 1 },
+                        new Item { template = new ItemTemplate(1523, 27, 3, "Tự động luyện tập 2", "", 0, 0, 0, 0, false), buyGold = 9 },
+                        new Item { template = new ItemTemplate(1524, 27, 3, "Tự động luyện tập 3", "", 0, 0, 0, 0, false), buyGold = 22 },
+                    },
+                    new[]
+                    {
+                        new Item { template = new ItemTemplate(1524, 27, 3, "Tự động luyện tập 3", "", 0, 0, 0, 0, false), isBuySpec = true, buySpec = 22 },
+                    }
+                }
+            };
+            bool tdlt3Ok = tdltCfg2.TdltItemId == 1523 && tdltCfg3.TdltItemId == 1524 && tdltCfgBad.TdltItemId == 521
+                && UpSmProShopAndBag.TdltMinGems(521) == 1
+                && UpSmProShopAndBag.TdltMinGems(1523) == 9
+                && UpSmProShopAndBag.TdltMinGems(1524) == 22
+                && UpSmProShopAndBag.TdltRequiredGems(null, 1523) == 9
+                && UpSmProShopAndBag.TdltRequiredGems(meSanta3, 1524) == 22
+                && UpSmProShopAndBag.TdltBuyLabel(1523).Contains("200p")
+                && UpSmProShopAndBag.TdltBuyLabel(1524).Contains("500p")
+                && UpSmProShopAndBag.ResolveShopBuyType(meSanta3, 1524, 1) == 3
+                && UpSmProShopAndBag.HasAlternateSpecBuy(meSanta3, 1524)
+                && !UpSmProShopAndBag.HasAlternateSpecBuy(meSanta3, 1523);
+            check("Santa TDLT 3 goi (521/1523/1524): whitelist, nguong ngoc 1/9/22, nhan trang thai & fallback buyType=3", tdlt3Ok);
         }
     }
 }

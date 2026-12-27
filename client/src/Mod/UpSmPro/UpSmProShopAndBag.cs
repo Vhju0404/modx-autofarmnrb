@@ -133,6 +133,8 @@ namespace Mod.UpSmPro
             tdltAttemptStartAtMs = 0;
             tdltMinsBeforeBuy = -1;
             tdltSlotsBeforeBuy = -1;
+            tdltActiveBuyItemId = 0;
+            tdltBuyAttempts = 0;
             tdltTriedAltBuyType = false;
             charmAttemptStartAtMs = 0;
             charmCursor = 0;
@@ -149,6 +151,7 @@ namespace Mod.UpSmPro
             if (shop != null)
             {
                 bool hasSpec = false, hasGold = false, hasCoin = false;
+                int minGold = int.MaxValue, minSpec = int.MaxValue;
                 for (int t = 0; t < shop.Length; t++)
                 {
                     Item[] tab = shop[t];
@@ -157,8 +160,17 @@ namespace Mod.UpSmPro
                     {
                         Item it = tab[i];
                         if (it?.template == null || it.template.id != itemId) continue;
-                        if (it.isBuySpec || it.buySpec > 0) hasSpec = true;
-                        if (it.buyGold > 0) hasGold = true;
+                        if (it.isBuySpec || it.buySpec > 0)
+                        {
+                            hasSpec = true;
+                            int sp = it.buySpec > 0 ? it.buySpec : 1;
+                            if (sp < minSpec) minSpec = sp;
+                        }
+                        if (it.buyGold > 0)
+                        {
+                            hasGold = true;
+                            if (it.buyGold < minGold) minGold = it.buyGold;
+                        }
                         if (it.buyCoin > 0) hasCoin = true;
                     }
                 }
@@ -172,8 +184,10 @@ namespace Mod.UpSmPro
                     }
                     else
                     {
-                        // Nếu shop có bán bằng Hồng ngọc/đặc biệt và nhân vật hết Ngọc xanh -> ưu tiên buyType=3
-                        if (hasSpec && (!hasGold || (me != null && me.luong <= 0 && me.luongKhoa > 0))) return 3;
+                        int needGold = hasGold ? minGold : 1;
+                        int needSpec = hasSpec ? minSpec : 1;
+                        // Nếu shop có bán bằng Hồng ngọc/đặc biệt và nhân vật không đủ Ngọc xanh cho gói -> ưu tiên buyType=3
+                        if (hasSpec && (!hasGold || (me != null && me.luong < needGold && me.luongKhoa >= needSpec))) return 3;
                         if (hasGold) return 1;
                         if (hasSpec) return 3;
                         if (hasCoin) return 0;
@@ -260,7 +274,8 @@ namespace Mod.UpSmPro
             if (tdltAttemptStartAtMs > 0 && lastTdltBuySentAtMs > 0)
             {
                 Char me = GameOps.Me;
-                if (!tdltTriedAltBuyType && me != null && me.luongKhoa > 0 && HasAlternateSpecBuy(me, UpSmProConfig.ItemTdlt))
+                int buyId = tdltActiveBuyItemId > 0 ? tdltActiveBuyItemId : UpSmProConfig.ItemTdlt;
+                if (!tdltTriedAltBuyType && me != null && me.luongKhoa > 0 && HasAlternateSpecBuy(me, buyId))
                 {
                     tdltTriedAltBuyType = true;
                     lastTdltBuySentAtMs = 0;
@@ -450,8 +465,9 @@ namespace Mod.UpSmPro
                     }
                     return BagShopTask.None;
                 }
-                bool hasBagSpaceOrExistingTdlt = GameOps.FreeBagSlots() > 0 || FindAnyTdltBagIndex(cfg.TdltItemId) >= 0;
-                if (cfg.AutoBuyTdlt && nowMs >= tdltRetryAfterMs && TotalGems(me) >= 1 && hasBagSpaceOrExistingTdlt)
+                int targetTdlt = UpSmProConfig.NormalizeTdltItemId(cfg.TdltItemId);
+                bool hasBagSpaceOrExistingTdlt = GameOps.FreeBagSlots() > 0 || FindAnyTdltBagIndex(targetTdlt) >= 0;
+                if (cfg.AutoBuyTdlt && nowMs >= tdltRetryAfterMs && TotalGems(me) >= TdltRequiredGems(me, targetTdlt) && hasBagSpaceOrExistingTdlt)
                     return BagShopTask.BuyTdlt;
             }
 
@@ -482,7 +498,10 @@ namespace Mod.UpSmPro
             switch (task)
             {
                 case BagShopTask.BuyTdlt:
-                    return StepBuyAtSanta(me, cfg.TdltItemId, "Mua TĐLT", nowMs, out statusText);
+                {
+                    int targetTdlt = UpSmProConfig.NormalizeTdltItemId(cfg.TdltItemId);
+                    return StepBuyAtSanta(me, targetTdlt, TdltBuyLabel(targetTdlt), nowMs, out statusText);
+                }
 
                 case BagShopTask.BuyGoldBar:
                     if (me.xu < cfg.GoldBarThreshold) { ResetShopState(hidePanels: true); return true; }
@@ -526,7 +545,7 @@ namespace Mod.UpSmPro
                     return true;
                 }
                 bool hasSpace = GameOps.FreeBagSlots() > 0 || FindAnyTdltBagIndex(itemId) >= 0;
-                if (TotalGems(me) < 1 || !hasSpace)
+                if (TotalGems(me) < TdltRequiredGems(me, itemId) || !hasSpace)
                 {
                     LatchTdltGemFail(me, nowMs, GemFailBackoffMs);
                     ResetShopState(hidePanels: true);
@@ -553,30 +572,41 @@ namespace Mod.UpSmPro
 
             if (shopOpened)
             {
+                int buyTargetId = itemId;
                 if (isTdlt)
                 {
                     if (lastTdltBuySentAtMs > 0)
                     {
                         if (nowMs - lastTdltBuySentAtMs < 2500L) return false;
+                        if (tdltBuyAttempts < 2)
+                        {
+                            lastTdltBuySentAtMs = 0;
+                            lastShopActionAtMs = nowMs;
+                            return false;
+                        }
                         LatchTdltGemFail(me, nowMs, GemFailBackoffMs);
                         ResetShopState(hidePanels: true);
                         return true;
                     }
+                    if (tdltBuyAttempts >= 1 && !tdltTriedAltBuyType && itemId != UpSmProConfig.ItemTdlt && GameOps.FindBagIndexByTemplate(UpSmProConfig.ItemTdlt) < 0)
+                        buyTargetId = UpSmProConfig.ItemTdlt;
                     tdltMinsBeforeBuy = GetTotalTdltMinutes(me);
                     tdltSlotsBeforeBuy = CountAnyTdltSlots(me);
+                    tdltActiveBuyItemId = buyTargetId;
+                    tdltBuyAttempts++;
                     lastTdltBuySentAtMs = nowMs;
                 }
                 lastShopActionAtMs = nowMs;
                 sbyte buyType = tdltTriedAltBuyType
                     ? (sbyte)3
-                    : ResolveShopBuyType(me, itemId, isTdlt ? (sbyte)1 : (sbyte)0);
-                Service.gI().buyItem(buyType, itemId, 0);
+                    : ResolveShopBuyType(me, buyTargetId, isTdlt ? (sbyte)1 : (sbyte)0);
+                Service.gI().buyItem(buyType, buyTargetId, 0);
                 return false;
             }
 
             if (GameCanvas.menu != null && GameCanvas.menu.showMenu)
             {
-                lastShopActionAtMs = nowMs;
+                lastShopActionAtMs = nowMs + 550L;
                 if (!GameOps.SelectMenuContains("cua hang", "shop", "mua"))
                     GameOps.SelectMenuIndex(0);
                 return false;

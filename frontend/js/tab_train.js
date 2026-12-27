@@ -51,6 +51,7 @@ window.TAB_TRAIN = {
     if (force && this._mounted && APP_STATE.dirtyTabs.train) return;
 
     const cfg = APP_STATE.snapshot.settings || {};
+    const tdltId = [521, 1523, 1524].includes(cfg.tdlt_item_id) ? cfg.tdlt_item_id : 521;
     this._draftSkills = new Set(cfg.attack_skill_ids || []);
     this._draftCharms = new Set(cfg.charm_item_ids || []);
     this._mounted = true;
@@ -161,12 +162,20 @@ window.TAB_TRAIN = {
                 <option value="530" ${cfg.kilis_amulet_minutes === 530 ? "selected" : ""}>530 phút (250 ngọc)</option>
               </select>
             </div>
+            <div class="form-field" style="grid-column:1 / -1">
+              <label>🛒 Gói TĐLT tự mua tại Santa (Map 5)</label>
+              <select id="tTdltItemId" onchange="TAB_TRAIN.onTdltItemChange()" ${cfg.auto_buy_tdlt ? "" : "disabled"}>
+                <option value="521" ${tdltId === 521 ? "selected" : ""}>TĐLT 1 — 20 phút (1 ngọc · ID 521)</option>
+                <option value="1523" ${tdltId === 1523 ? "selected" : ""}>TĐLT 2 — 200 phút (9 ngọc · ID 1523 · Ít chạy đi lại)</option>
+                <option value="1524" ${tdltId === 1524 ? "selected" : ""}>TĐLT 3 — 500 phút (22 ngọc · ID 1524 · Treo lâu nhất)</option>
+              </select>
+            </div>
           </div>
           <div class="toggle-row">
             <label class="chk-pill"><input type="checkbox" id="tNoAnim" ${cfg.fast_attack_no_anim ? "checked" : ""} /> Xóa hoạt ảnh skill &amp; xả gói trực tiếp</label>
             <label class="chk-pill"><input type="checkbox" id="tTeleTdlt" ${cfg.tele_to_mob_tdlt ? "checked" : ""} /> Tàn sát cả khu — Blink 0 hoạt ảnh tới mọi quái (TĐLT)</label>
             <label class="chk-pill"><input type="checkbox" id="tUseTdlt" ${cfg.use_tdlt_if_have ? "checked" : ""} /> Tự bật TĐLT trong túi (521/1523/1524)</label>
-            <label class="chk-pill"><input type="checkbox" id="tBuyTdlt" ${cfg.auto_buy_tdlt ? "checked" : ""} /> Tự qua Santa mua TĐLT (521)</label>
+            <label class="chk-pill"><input type="checkbox" id="tBuyTdlt" ${cfg.auto_buy_tdlt ? "checked" : ""} onchange="TAB_TRAIN.onBuyTdltToggle(this.checked)" /> Tự qua Santa mua TĐLT</label>
           </div>
         </div>
       </div>
@@ -371,6 +380,15 @@ window.TAB_TRAIN = {
     if (adjusted) FMT.toast("Đã chuyển Khu Up về -1 và mở khóa khu để Đổi khu khi hết quái hoạt động!", "info");
   },
 
+  onBuyTdltToggle(checked) {
+    APP_STATE.dirtyTabs.train = true;
+    const sel = document.getElementById("tTdltItemId");
+    if (sel) sel.disabled = !checked;
+  },
+  onTdltItemChange() {
+    APP_STATE.dirtyTabs.train = true;
+  },
+
   onDropIdsInput(val) {
     APP_STATE.dirtyTabs.train = true;
     const hasId = (val || "").split(/[,\s;]+/).some((x) => { const n = parseInt(x, 10); return Number.isFinite(n) && n >= 0 && n <= 9999; });
@@ -436,6 +454,8 @@ window.TAB_TRAIN = {
         } catch {}
       }
     }
+    const rawTdltId = parseInt(document.getElementById("tTdltItemId")?.value, 10);
+    const tdltItemId = [521, 1523, 1524].includes(rawTdltId) ? rawTdltId : 521;
     const ok = await APP_STATE.saveSettingsPatch({
       farm_map_id: parseInt(document.getElementById("tMapId").value, 10) || 29,
       farm_zone_id: parseInt(document.getElementById("tZoneId").value, 10),
@@ -464,6 +484,7 @@ window.TAB_TRAIN = {
       tele_to_mob_tdlt: document.getElementById("tTeleTdlt").checked,
       use_tdlt_if_have: document.getElementById("tUseTdlt").checked,
       auto_buy_tdlt: document.getElementById("tBuyTdlt").checked,
+      tdlt_item_id: tdltItemId,
 
       goback_enabled: document.getElementById("tGbOn").checked,
       goback_use_coords: document.getElementById("tGbCoords").checked,

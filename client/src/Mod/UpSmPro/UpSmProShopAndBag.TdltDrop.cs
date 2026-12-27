@@ -29,6 +29,8 @@ namespace Mod.UpSmPro
         private int tdltUseFailCount;
         private int tdltMinsBeforeBuy = -1;
         private int tdltSlotsBeforeBuy = -1;
+        private int tdltActiveBuyItemId;
+        private int tdltBuyAttempts;
         private bool tdltTriedAltBuyType;
 
         private int pendingDropTemplateId = -1;
@@ -85,6 +87,49 @@ namespace Mod.UpSmPro
                 if (mins > 0) total += mins;
             }
             return total;
+        }
+
+        public static int TdltMinGems(int itemId)
+        {
+            switch (UpSmProConfig.NormalizeTdltItemId(itemId))
+            {
+                case UpSmProConfig.ItemTdlt2: return 9;
+                case UpSmProConfig.ItemTdlt3: return 22;
+                default: return 1;
+            }
+        }
+
+        public static int TdltRequiredGems(Char me, int itemId)
+        {
+            int tid = UpSmProConfig.NormalizeTdltItemId(itemId);
+            Item[][] shop = me?.arrItemShop;
+            int best = int.MaxValue;
+            if (shop != null)
+            {
+                for (int t = 0; t < shop.Length; t++)
+                {
+                    Item[] tab = shop[t];
+                    if (tab == null) continue;
+                    for (int i = 0; i < tab.Length; i++)
+                    {
+                        Item it = tab[i];
+                        if (it?.template == null || it.template.id != tid) continue;
+                        if (it.buyGold > 0 && it.buyGold < best) best = it.buyGold;
+                        if ((it.isBuySpec || it.buySpec > 0) && it.buySpec > 0 && it.buySpec < best) best = it.buySpec;
+                    }
+                }
+            }
+            return best < int.MaxValue ? best : TdltMinGems(tid);
+        }
+
+        public static string TdltBuyLabel(int itemId)
+        {
+            switch (UpSmProConfig.NormalizeTdltItemId(itemId))
+            {
+                case UpSmProConfig.ItemTdlt2: return "Mua TĐLT 2 (200p)";
+                case UpSmProConfig.ItemTdlt3: return "Mua TĐLT 3 (500p)";
+                default: return "Mua TĐLT (20p)";
+            }
         }
 
         public static int CountAnyTdltSlots(Char me)

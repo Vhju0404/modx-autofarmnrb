@@ -1,4 +1,7 @@
-# HƯỚNG DẪN SỬ DỤNG — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.6
+# HƯỚNG DẪN SỬ DỤNG — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.7
+
+## Điểm mới v1.0.7
+- **Tùy chọn mua 3 gói TĐLT tại Santa (Map 5):** ngay mục 2 tab **⚔️ Map & Farm Nhanh**, chọn **TĐLT 1 — 20 phút (1 ngọc · ID `521`)**, **TĐLT 2 — 200 phút (9 ngọc · ID `1523`)** hoặc **TĐLT 3 — 500 phút (22 ngọc · ID `1524`)** để hạn chế chạy đi chạy lại Santa. Đồng bộ 1-1 trên cả **Chạy Hiện (`.NET 10`)** lẫn **Chạy Ẩn (`Rust IOCP`)**, tự kiểm đúng ngưỡng ngọc (`1 / 9 / 22` ngọc) trước khi chạy qua Santa và hỗ trợ fallback Hồng ngọc (`buyType=3`) theo đúng gói đã chọn.
 
 ## Điểm mới v1.0.6
 - **Vá triệt để kẹt `Vào game [Booting/GameScr/offline] retry-ready` trên tab Chạy Hiện (`.NET 10`):** tự đóng socket cũ và đưa về màn đăng nhập để vào lại game mỗi khi rớt mạng / proxy chập chờn; giữ nguyên thời gian chờ server (`Cooldown`) và tự cắt kết nối treo sau `15–18s`. *(Khi treo nhiều luồng vẫn khuyên dùng nút **👻 Chạy Ẩn** ~1 MB/acc cho siêu nhẹ).*

@@ -1,6 +1,9 @@
-# MOD X · H TEAM — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.6
+# MOD X · H TEAM — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.7
 
 Tool chuyên dụng farm **Túi Ngọc Rồng Sao Băng / Bộ Ngọc Rồng Băng (tối đa 2 túi/ngày/acc)** trên nền farm siêu tốc & tự động gom toàn bộ túi về **1 Acc Nhận** cùng Server. 100% Clean-Room, mã nguồn mở, 0% Keylog.
+
+## Điểm mới v1.0.7
+- **Tùy chọn mua 3 gói TĐLT tại NPC Santa (Map 5) đồng bộ 4 tầng (`UI ↔ Go ↔ C# ↔ Rust`):** hỗ trợ chọn trực tiếp **TĐLT 1 (`521` · 20 phút · 1 ngọc)**, **TĐLT 2 (`1523` · 200 phút · 9 ngọc)** hoặc **TĐLT 3 (`1524` · 500 phút · 22 ngọc)** trong mục 2 tab **⚔️ Map & Farm Nhanh**, giúp giảm số lần chạy qua lại Santa. Khóa chặt allowlist `521/1523/1524`, kiểm ngưỡng ngọc thật (`1/9/22` ngọc), tiếp cận Santa theo bước `<= 96px` chống `RESET_POINT` khi hết TĐLT, chừa nhịp settle `1.2s` + thử lại 1 lần (fallback `521` nếu túi chưa có `521`) và vá fallback Hồng ngọc (`buyType=3`) theo đúng gói đang mua.
 
 ## Điểm mới v1.0.6
 - **Vá triệt để kẹt `Vào game [Booting/GameScr/offline] retry-ready` trên tab Chạy Hiện (`.NET 10` `SessionGuard.cs`):**

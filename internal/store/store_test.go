@@ -228,6 +228,20 @@ func TestKilisEmptyZoneAndTdltVariants(t *testing.T) {
 	if err != nil || saved.KilisAmuletMinutes != 0 {
 		t.Fatalf("invalid kilis must normalize to 0, got %d err=%v", saved.KilisAmuletMinutes, err)
 	}
+	for _, validTdlt := range []int{model.ItemIDTDLT, model.ItemIDTDLT2, model.ItemIDTDLT3} {
+		cfg.TdltItemId = validTdlt
+		sTdlt, err := st.SaveSettings(cfg)
+		if err != nil || sTdlt.TdltItemId != validTdlt {
+			t.Fatalf("valid tdlt_item_id=%d failed: got %d err=%v", validTdlt, sTdlt.TdltItemId, err)
+		}
+	}
+	for _, badTdlt := range []int{-1, 0, 999, 457} {
+		cfg.TdltItemId = badTdlt
+		sTdlt, err := st.SaveSettings(cfg)
+		if err != nil || sTdlt.TdltItemId != model.ItemIDTDLT {
+			t.Fatalf("invalid tdlt_item_id=%d must normalize to 521, got %d err=%v", badTdlt, sTdlt.TdltItemId, err)
+		}
+	}
 	if len(saved.DropItemIDs) != 1 || saved.DropItemIDs[0] != 225 {
 		t.Fatalf("TDLT 521/1523/1524 must be protected from drop list, got %v", saved.DropItemIDs)
 	}

@@ -15,6 +15,9 @@ namespace Mod.UpSmPro
         public const int ItemTdlt = 521;
         public const int ItemTdlt2 = 1523;
         public const int ItemTdlt3 = 1524;
+
+        public static int NormalizeTdltItemId(int id)
+            => (id == ItemTdlt || id == ItemTdlt2 || id == ItemTdlt3) ? id : ItemTdlt;
         public const int ItemNhoTim = 211;
         public const int ItemNhoXanh = 212;
         public const int ItemPorata1 = 454;
@@ -227,8 +230,7 @@ namespace Mod.UpSmPro
 
             UseTdltIfHave = GetBool(s, "use_tdlt_if_have", UseTdltIfHave);
             AutoBuyTdlt = GetBool(s, "auto_buy_tdlt", AutoBuyTdlt);
-            TdltItemId = GetInt(s, "tdlt_item_id", TdltItemId);
-            if (TdltItemId <= 0) TdltItemId = ItemTdlt;
+            TdltItemId = NormalizeTdltItemId(GetInt(s, "tdlt_item_id", TdltItemId));
             AutoBuyCharm = GetBool(s, "auto_buy_charm", AutoBuyCharm);
             CharmDuration = GetStr(s, "charm_duration", CharmDuration).Trim().ToLowerInvariant();
             ReadIntList(s, "charm_item_ids", CharmItemIds);

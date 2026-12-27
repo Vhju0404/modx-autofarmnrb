@@ -339,7 +339,7 @@ impl TrainProfile {
         set_bool(s, "use_tdlt_if_have", &mut self.use_tdlt_if_have);
         set_bool(s, "auto_buy_tdlt", &mut self.auto_buy_tdlt);
         if let Some(v) = s.get("tdlt_item_id").and_then(|v| v.as_i64()) {
-            if v > 0 { self.tdlt_item_id = v as i16; }
+            self.tdlt_item_id = crate::bot::shop_bag_helpers::normalize_tdlt_item_id(v as i16);
         }
         set_bool(s, "auto_buy_charm", &mut self.auto_buy_charm);
         set_str_low(s, "charm_duration", &mut self.charm_duration);

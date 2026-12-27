@@ -6,8 +6,9 @@ use crate::bot::profile::{TrainProfile, ITEM_GOLD_BAR, ITEM_TDLT};
 use crate::bot::shop_bag_helpers::{
     capture_equip_baseline_counts, find_next_droppable_slot, find_next_trash_slot,
     find_usable_tdlt_slot, has_alternate_spec_buy, is_drop_rejected_msg, is_sell_rejected_msg,
-    total_tdlt_minutes, DROP_CONFIRM_TIMEOUT_MS, DROP_POST_CONFIRM_VERIFY_MS,
-    SELL_CONFIRM_TIMEOUT_MS, UNDROPPABLE_BLACKLIST_MS, UNSELLABLE_BLACKLIST_MS,
+    normalize_tdlt_item_id, tdlt_buy_label, tdlt_required_gems, total_tdlt_minutes,
+    DROP_CONFIRM_TIMEOUT_MS, DROP_POST_CONFIRM_VERIFY_MS, SELL_CONFIRM_TIMEOUT_MS,
+    UNDROPPABLE_BLACKLIST_MS, UNSELLABLE_BLACKLIST_MS,
 };
 pub use crate::bot::shop_bag_helpers::{
     count_bag_item, find_any_tdlt_slot, find_bag_slot, find_charm_menu_idx, find_menu_idx,
@@ -51,6 +52,8 @@ pub struct ShopBagRunner {
     tdlt_use_fail_count: u8,
     tdlt_mins_before_buy: Option<i32>,
     tdlt_slots_before_buy: Option<usize>,
+    tdlt_active_buy_id: i16,
+    tdlt_buy_attempts: u8,
     tdlt_tried_alt_buy_type: bool,
     tdlt_buy_sent_ms: i64,
     tdlt_attempt_start_ms: i64,
@@ -271,6 +274,8 @@ impl ShopBagRunner {
         self.tdlt_attempt_start_ms = 0;
         self.tdlt_mins_before_buy = None;
         self.tdlt_slots_before_buy = None;
+        self.tdlt_active_buy_id = 0;
+        self.tdlt_buy_attempts = 0;
         self.tdlt_tried_alt_buy_type = false;
     }
 
@@ -314,7 +319,8 @@ impl ShopBagRunner {
             return;
         }
         if self.tdlt_attempt_start_ms > 0 && self.tdlt_buy_sent_ms > 0 {
-            if !self.tdlt_tried_alt_buy_type && st.luong_khoa > 0 && has_alternate_spec_buy(st, ITEM_TDLT) {
+            let buy_id = if self.tdlt_active_buy_id > 0 { self.tdlt_active_buy_id } else { ITEM_TDLT };
+            if !self.tdlt_tried_alt_buy_type && st.luong_khoa > 0 && has_alternate_spec_buy(st, buy_id) {
                 self.tdlt_tried_alt_buy_type = true;
                 self.tdlt_buy_sent_ms = 0;
                 return;
@@ -372,8 +378,13 @@ impl ShopBagRunner {
                 }
                 return BagShopTask::None;
             }
-            let has_space_or_existing = st.free_bag_slots() > 0 || find_any_tdlt_slot(st, p.tdlt_item_id).is_some();
-            if p.auto_buy_tdlt && now_ms >= self.tdlt_retry_after_ms && total_gems(st) >= 1 && has_space_or_existing {
+            let target_tdlt = normalize_tdlt_item_id(p.tdlt_item_id);
+            let has_space_or_existing = st.free_bag_slots() > 0 || find_any_tdlt_slot(st, target_tdlt).is_some();
+            if p.auto_buy_tdlt
+                && now_ms >= self.tdlt_retry_after_ms
+                && total_gems(st) >= tdlt_required_gems(st, target_tdlt)
+                && has_space_or_existing
+            {
                 return BagShopTask::BuyTdlt;
             }
         }
@@ -445,7 +456,8 @@ impl ShopBagRunner {
         now_ms: i64,
         out_pkts: &mut Vec<Packet>,
     ) -> (bool, String) {
-        let lbl = if is_tdlt_item_id(item_id) { "Mua TĐLT" } else { "Mua Thỏi Vàng" }.to_string();
+        let item_id = if use_after { normalize_tdlt_item_id(item_id) } else { item_id };
+        let lbl = if is_tdlt_item_id(item_id) { tdlt_buy_label(item_id) } else { "Mua Thỏi Vàng" }.to_string();
         if use_after {
             if self.tdlt_retry_after_ms > now_ms {
                 st.shop_open = false;
@@ -473,7 +485,7 @@ impl ShopBagRunner {
                 return (true, lbl);
             }
             let has_space = st.free_bag_slots() > 0 || find_any_tdlt_slot(st, item_id).is_some();
-            if total_gems(st) < 1 || !has_space {
+            if total_gems(st) < tdlt_required_gems(st, item_id) || !has_space {
                 self.latch_tdlt_fail(st, now_ms, GEM_FAIL_BACKOFF_MS);
                 self.reset_tdlt_buy_state();
                 st.shop_open = false;
@@ -500,9 +512,16 @@ impl ShopBagRunner {
             return (false, lbl);
         }
         if st.shop_open {
+            let mut buy_target_id = item_id;
             if use_after {
                 if self.tdlt_buy_sent_ms > 0 {
                     if now_ms - self.tdlt_buy_sent_ms < 2500 {
+                        return (false, lbl);
+                    }
+                    if self.tdlt_buy_attempts < 2 {
+                        // Thử lại 1 lần nếu gói buy_item đầu bị server bỏ qua im lặng (không có lỗi ngọc/bảo vệ)
+                        self.tdlt_buy_sent_ms = 0;
+                        self.last_shop_act_ms = now_ms;
                         return (false, lbl);
                     }
                     self.latch_tdlt_fail(st, now_ms, GEM_FAIL_BACKOFF_MS);
@@ -510,30 +529,35 @@ impl ShopBagRunner {
                     st.shop_open = false;
                     return (true, lbl);
                 }
+                // Khớp Mod PC AutoTrainModule: nếu lần 1 mua 1523/1524 im lặng (không phải đổi buy_type=3) mà túi chưa có sẵn 521 -> lần 2 mua 521 trước
+                if self.tdlt_buy_attempts >= 1 && !self.tdlt_tried_alt_buy_type && item_id != ITEM_TDLT && find_bag_slot(st, ITEM_TDLT).is_none() {
+                    buy_target_id = ITEM_TDLT;
+                }
                 self.tdlt_mins_before_buy = Some(total_tdlt_minutes(st));
                 self.tdlt_slots_before_buy = Some(st.bag.iter().flatten().filter(|it| it.quantity > 0 && is_tdlt_item_id(it.template_id)).count());
+                self.tdlt_active_buy_id = buy_target_id;
+                self.tdlt_buy_attempts = self.tdlt_buy_attempts.saturating_add(1);
                 self.tdlt_buy_sent_ms = now_ms;
             }
             self.last_shop_act_ms = now_ms;
             let btype = if use_after && self.tdlt_tried_alt_buy_type {
                 3
             } else {
-                resolve_shop_buy_type(st, item_id, if use_after { 1 } else { 0 })
+                resolve_shop_buy_type(st, buy_target_id, if use_after { 1 } else { 0 })
             };
-            out_pkts.push(tx::buy_item(btype, item_id, 0));
+            out_pkts.push(tx::buy_item(btype, buy_target_id, 0));
             return (false, lbl);
         }
         if let Some(menu) = st.menu.take() {
-            self.last_shop_act_ms = now_ms;
+            // Chừa 1.2s settle sau khi bấm mở Cửa hàng Santa (đo thực tế SV1: gửi buy_item quá gấp dễ bị server bỏ qua im lặng)
+            self.last_shop_act_ms = now_ms + 550;
             let idx = find_menu_idx(&menu.options, &["cua hang", "shop", "mua"]).unwrap_or(0);
             out_pkts.push(tx::confirm_menu(menu.npc_id, idx as i8));
             return (false, lbl);
         }
-        if let Some(npc) = st.npcs.iter().find(|n| n.template_id == SANTA_NPC_ID) {
-            if (st.cx - npc.x).abs() > 60 {
-                st.cx = npc.x;
-                st.cy = npc.y;
-                out_pkts.push(tx::char_move(false, st.cx, Some(st.cy)));
+        if let Some((nx, ny)) = st.npcs.iter().find(|n| n.template_id == SANTA_NPC_ID).map(|n| (n.x, n.y)) {
+            if (st.cx - nx).abs() > 60 {
+                let _ = crate::world::nav_move::teleport_to(st, nx, ny, true, out_pkts);
             } else {
                 self.last_shop_act_ms = now_ms;
                 st.last_opened_npc_id = SANTA_NPC_ID as i16;
@@ -601,11 +625,9 @@ impl ShopBagRunner {
             }
             return (false, lbl);
         }
-        if let Some(npc) = st.npcs.iter().find(|n| n.template_id == BA_HAT_MIT_NPC_ID) {
-            if (st.cx - npc.x).abs() > 60 {
-                st.cx = npc.x;
-                st.cy = npc.y;
-                out_pkts.push(tx::char_move(false, st.cx, Some(st.cy)));
+        if let Some((nx, ny)) = st.npcs.iter().find(|n| n.template_id == BA_HAT_MIT_NPC_ID).map(|n| (n.x, n.y)) {
+            if (st.cx - nx).abs() > 60 {
+                let _ = crate::world::nav_move::teleport_to(st, nx, ny, true, out_pkts);
             } else {
                 self.last_shop_act_ms = now_ms;
                 st.last_opened_npc_id = BA_HAT_MIT_NPC_ID as i16;
@@ -720,11 +742,9 @@ impl ShopBagRunner {
             out_pkts.push(tx::confirm_menu(menu.npc_id, idx as i8));
             return (false, lbl);
         }
-        if let Some(npc) = st.npcs.iter().find(|n| n.template_id == SANTA_NPC_ID) {
-            if (st.cx - npc.x).abs() > 60 {
-                st.cx = npc.x;
-                st.cy = npc.y;
-                out_pkts.push(tx::char_move(false, st.cx, Some(st.cy)));
+        if let Some((nx, ny)) = st.npcs.iter().find(|n| n.template_id == SANTA_NPC_ID).map(|n| (n.x, n.y)) {
+            if (st.cx - nx).abs() > 60 {
+                let _ = crate::world::nav_move::teleport_to(st, nx, ny, true, out_pkts);
             } else {
                 self.last_shop_act_ms = now_ms;
                 st.last_opened_npc_id = SANTA_NPC_ID as i16;

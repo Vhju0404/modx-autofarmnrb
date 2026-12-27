@@ -178,9 +178,7 @@ func NormalizeSettings(cfg model.Settings) model.Settings {
 		cfg.GobackMPPct = def.GobackMPPct
 	}
 
-	if cfg.TdltItemId <= 0 {
-		cfg.TdltItemId = model.ItemIDTDLT
-	}
+	cfg.TdltItemId = model.NormalizeTdltItemID(cfg.TdltItemId)
 	switch strings.ToLower(strings.TrimSpace(cfg.CharmDuration)) {
 	case "1h", "8h", "1m":
 		cfg.CharmDuration = strings.ToLower(strings.TrimSpace(cfg.CharmDuration))

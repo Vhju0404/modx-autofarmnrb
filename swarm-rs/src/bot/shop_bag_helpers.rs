@@ -242,9 +242,17 @@ pub fn resolve_shop_buy_type(st: &SessionState, item_id: i16, fallback: i8) -> i
     let mut has_spec = false;
     let mut has_gold = false;
     let mut has_coin = false;
+    let mut min_gold = i32::MAX;
+    let mut min_spec = i32::MAX;
     for it in st.shop_items.iter().filter(|x| x.template_id == item_id) {
-        if it.is_buy_spec || it.buy_spec > 0 { has_spec = true; }
-        if it.buy_gold > 0 { has_gold = true; }
+        if it.is_buy_spec || it.buy_spec > 0 {
+            has_spec = true;
+            min_spec = min_spec.min(it.buy_spec.max(1));
+        }
+        if it.buy_gold > 0 {
+            has_gold = true;
+            min_gold = min_gold.min(it.buy_gold);
+        }
         if it.buy_coin > 0 { has_coin = true; }
     }
     if has_spec || has_gold || has_coin {
@@ -253,7 +261,9 @@ pub fn resolve_shop_buy_type(st: &SessionState, item_id: i16, fallback: i8) -> i
             if has_gold { return 1; }
             if has_spec { return 3; }
         } else {
-            if has_spec && (!has_gold || (st.luong <= 0 && st.luong_khoa > 0)) { return 3; }
+            let need_gold = if has_gold { min_gold } else { 1 };
+            let need_spec = if has_spec { min_spec } else { 1 };
+            if has_spec && (!has_gold || (st.luong < need_gold && st.luong_khoa >= need_spec)) { return 3; }
             if has_gold { return 1; }
             if has_spec { return 3; }
             if has_coin { return 0; }
@@ -268,6 +278,40 @@ pub fn total_gems(st: &SessionState) -> i32 {
 
 pub fn is_tdlt_item_id(tpl_id: i16) -> bool {
     matches!(tpl_id, ITEM_TDLT | ITEM_TDLT_2 | ITEM_TDLT_3)
+}
+
+pub fn normalize_tdlt_item_id(tpl_id: i16) -> i16 {
+    if is_tdlt_item_id(tpl_id) { tpl_id } else { ITEM_TDLT }
+}
+
+pub fn tdlt_min_gems(item_id: i16) -> i32 {
+    match normalize_tdlt_item_id(item_id) {
+        ITEM_TDLT_2 => 9,
+        ITEM_TDLT_3 => 22,
+        _ => 1,
+    }
+}
+
+pub fn tdlt_required_gems(st: &SessionState, item_id: i16) -> i32 {
+    let tid = normalize_tdlt_item_id(item_id);
+    let mut best: Option<i32> = None;
+    for it in st.shop_items.iter().filter(|x| x.template_id == tid) {
+        if it.buy_gold > 0 {
+            best = Some(best.map(|m| m.min(it.buy_gold)).unwrap_or(it.buy_gold));
+        }
+        if (it.is_buy_spec || it.buy_spec > 0) && it.buy_spec > 0 {
+            best = Some(best.map(|m| m.min(it.buy_spec)).unwrap_or(it.buy_spec));
+        }
+    }
+    best.unwrap_or_else(|| tdlt_min_gems(tid))
+}
+
+pub fn tdlt_buy_label(item_id: i16) -> &'static str {
+    match normalize_tdlt_item_id(item_id) {
+        ITEM_TDLT_2 => "Mua TĐLT 2 (200p)",
+        ITEM_TDLT_3 => "Mua TĐLT 3 (500p)",
+        _ => "Mua TĐLT (20p)",
+    }
 }
 
 pub fn find_any_tdlt_slot(st: &SessionState, preferred: i16) -> Option<i8> {

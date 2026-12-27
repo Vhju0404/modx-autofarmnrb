@@ -421,3 +421,115 @@ fn explicit_drop_by_id_drops_id_zero_and_existing_login_white_equip_while_blocki
     assert_eq!(out[0].cmd, -43);
     assert_eq!(out[0].data, vec![1, 1, 1], "must skip HD[+4] slot 0 and drop explicit id=0 at slot 1 even if present at login");
 }
+
+#[test]
+fn santa_tdlt_three_variants_cost_guard_buy_packet_and_alt_spec_retry() {
+    use crate::bot::profile::{ITEM_TDLT_2, ITEM_TDLT_3};
+    use crate::bot::shop_bag_helpers::{normalize_tdlt_item_id, tdlt_min_gems, tdlt_required_gems};
+    use crate::state::ShopItemEntry;
+
+    assert_eq!(normalize_tdlt_item_id(ITEM_TDLT), ITEM_TDLT);
+    assert_eq!(normalize_tdlt_item_id(ITEM_TDLT_2), ITEM_TDLT_2);
+    assert_eq!(normalize_tdlt_item_id(ITEM_TDLT_3), ITEM_TDLT_3);
+    assert_eq!(normalize_tdlt_item_id(999), ITEM_TDLT);
+    assert_eq!(normalize_tdlt_item_id(0), ITEM_TDLT);
+    assert_eq!((tdlt_min_gems(ITEM_TDLT), tdlt_min_gems(ITEM_TDLT_2), tdlt_min_gems(ITEM_TDLT_3)), (1, 9, 22));
+
+    let p_bad = TrainProfile::from_wrapper_value(&serde_json::json!({"settings":{"tdlt_item_id":999}}));
+    assert_eq!(p_bad.tdlt_item_id, ITEM_TDLT, "invalid tdlt_item_id must normalize to 521");
+
+    let world = SharedWorld::load(Path::new("."));
+    let mut nav = Navigator::default();
+
+    // 1. Chọn TĐLT 2 (1523 · 9 ngọc) nhưng chỉ có 8 ngọc -> cấm đi Santa vô ích!
+    let mut p = TrainProfile::from_wrapper_value(&serde_json::json!({"settings":{"train_mode":"tdlt","auto_buy_tdlt":true,"tdlt_item_id":1523}}));
+    assert_eq!(p.tdlt_item_id, ITEM_TDLT_2);
+    let mut st = SessionState::default();
+    st.bag = vec![None, None];
+    st.luong = 8;
+    let mut runner = ShopBagRunner::default();
+    let mut out = Vec::new();
+    assert_eq!(runner.detect_task(&st, &p, &world, false, 1000, &mut out), BagShopTask::None);
+
+    // Đủ 9 ngọc -> kích hoạt BuyTdlt và gửi đúng buy_item(1, 1523, 0)!
+    st.luong = 9;
+    assert_eq!(runner.detect_task(&st, &p, &world, false, 1500, &mut out), BagShopTask::BuyTdlt);
+    st.map_id = SANTA_MAP_ID;
+    st.shop_open = true;
+    st.shop_items = vec![
+        ShopItemEntry { tab: 2, template_id: ITEM_TDLT, buy_coin: 0, buy_gold: 1, is_buy_spec: false, icon_spec: 0, buy_spec: 0, options: vec![] },
+        ShopItemEntry { tab: 2, template_id: ITEM_TDLT_2, buy_coin: 0, buy_gold: 9, is_buy_spec: false, icon_spec: 0, buy_spec: 0, options: vec![] },
+        ShopItemEntry { tab: 2, template_id: ITEM_TDLT_3, buy_coin: 0, buy_gold: 22, is_buy_spec: false, icon_spec: 0, buy_spec: 0, options: vec![] },
+    ];
+    let (done, lbl) = runner.step_task(BagShopTask::BuyTdlt, &mut st, &p, &world, &mut nav, 2000, &mut out);
+    assert!(!done && lbl.contains("200p"));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].cmd, 6);
+    assert_eq!(out[0].data, vec![1, (ITEM_TDLT_2 >> 8) as u8, (ITEM_TDLT_2 & 0xff) as u8]);
+
+    // 2. Chọn TĐLT 3 (1524 · 22 ngọc): 21 ngọc chặn, 22 ngọc gửi đúng buy_item(1, 1524, 0)!
+    p.tdlt_item_id = ITEM_TDLT_3;
+    let mut runner3 = ShopBagRunner::default();
+    st.luong = 21;
+    st.luong_khoa = 0;
+    out.clear();
+    assert_eq!(runner3.detect_task(&st, &p, &world, false, 3000, &mut out), BagShopTask::None);
+    st.luong = 22;
+    assert_eq!(runner3.detect_task(&st, &p, &world, false, 3500, &mut out), BagShopTask::BuyTdlt);
+    let (done3, lbl3) = runner3.step_task(BagShopTask::BuyTdlt, &mut st, &p, &world, &mut nav, 4000, &mut out);
+    assert!(!done3 && lbl3.contains("500p"));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].cmd, 6);
+    assert_eq!(out[0].data, vec![1, (ITEM_TDLT_3 >> 8) as u8, (ITEM_TDLT_3 & 0xff) as u8]);
+
+    // 3. Fallback Hồng ngọc (buy_type=3) cho 1524: không lệ thuộc ITEM_TDLT (521) cứng!
+    let mut st_alt = SessionState::default();
+    st_alt.map_id = SANTA_MAP_ID;
+    st_alt.shop_open = true;
+    st_alt.bag = vec![None, None];
+    st_alt.luong = 4;
+    st_alt.luong_khoa = 30;
+    st_alt.shop_items = vec![
+        ShopItemEntry { tab: 2, template_id: ITEM_TDLT_3, buy_coin: 0, buy_gold: 22, is_buy_spec: false, icon_spec: 0, buy_spec: 0, options: vec![] },
+        ShopItemEntry { tab: 3, template_id: ITEM_TDLT_3, buy_coin: 0, buy_gold: 0, is_buy_spec: true, icon_spec: 7743, buy_spec: 22, options: vec![] },
+    ];
+    assert_eq!(tdlt_required_gems(&st_alt, ITEM_TDLT_3), 22);
+    assert_eq!(resolve_shop_buy_type(&st_alt, ITEM_TDLT_3, 1), 3, "luong=4 < 22 & luong_khoa=30 >= 22 must choose buy_type=3 immediately");
+
+    // Nếu shop có cả gold và spec mà acc có đủ ngọc xanh (thử buy_type=1 trước) nhưng server chặn -> on_server_text phải mở retry buy_type=3 bằng đúng active 1524!
+    st_alt.luong = 25;
+    let mut runner_alt = ShopBagRunner::default();
+    out.clear();
+    let _ = runner_alt.step_task(BagShopTask::BuyTdlt, &mut st_alt, &p, &world, &mut nav, 5000, &mut out);
+    assert_eq!(out[0].data[0], 1);
+    runner_alt.on_server_text("Bạn không đủ ngọc để thực hiện", &st_alt, 5200);
+    out.clear();
+    let _ = runner_alt.step_task(BagShopTask::BuyTdlt, &mut st_alt, &p, &world, &mut nav, 6000, &mut out);
+    assert_eq!(out.len(), 1, "must retry with buy_type=3 on active 1524 instead of checking hardcoded 521");
+    assert_eq!(out[0].data, vec![3, (ITEM_TDLT_3 >> 8) as u8, (ITEM_TDLT_3 & 0xff) as u8]);
+
+    // 4. Tiếp cận Santa ở Map 5 không nhảy cóc 950px 1 gói (tránh RESET_POINT khi hết TĐLT) + thử lại 1 lần nếu server im lặng (fallback 521 khi túi chưa có 521)!
+    let mut st_walk = SessionState::default();
+    st_walk.map_id = SANTA_MAP_ID;
+    st_walk.cx = 30;
+    st_walk.cy = 408;
+    st_walk.luong = 30;
+    st_walk.bag = vec![None, None];
+    st_walk.npcs.push(crate::state::NpcState { template_id: SANTA_NPC_ID, x: 984, y: 408, status: 1 });
+    let mut runner_walk = ShopBagRunner::default();
+    out.clear();
+    let (done_w, _) = runner_walk.step_task(BagShopTask::BuyTdlt, &mut st_walk, &p, &world, &mut nav, 1000, &mut out);
+    assert!(!done_w && out.len() == 1 && st_walk.cx <= 130, "must step <= 96px toward Santa instead of raw 954px jump, cx={}", st_walk.cx);
+
+    // Mở shop với túi trống (chưa có 521): lần 1 gửi 1524, nếu server im lặng 2.5s -> thử lại lần 2 rơi về 521 (khớp Mod PC) trước khi latch backoff!
+    st_walk.shop_open = true;
+    out.clear();
+    let _ = runner_walk.step_task(BagShopTask::BuyTdlt, &mut st_walk, &p, &world, &mut nav, 2000, &mut out);
+    assert_eq!(out[0].data, vec![1, (ITEM_TDLT_3 >> 8) as u8, (ITEM_TDLT_3 & 0xff) as u8]);
+    out.clear();
+    let (done_r1, _) = runner_walk.step_task(BagShopTask::BuyTdlt, &mut st_walk, &p, &world, &mut nav, 4600, &mut out);
+    assert!(!done_r1 && out.is_empty(), "first silent timeout must arm 1 retry instead of immediate 30m backoff");
+    let (done_r2, _) = runner_walk.step_task(BagShopTask::BuyTdlt, &mut st_walk, &p, &world, &mut nav, 5300, &mut out);
+    assert!(!done_r2 && out.len() == 1);
+    assert_eq!(out[0].data, vec![1, (ITEM_TDLT >> 8) as u8, (ITEM_TDLT & 0xff) as u8], "2nd attempt with missing 521 in bag must fallback to 521");
+}

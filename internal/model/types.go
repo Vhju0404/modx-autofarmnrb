@@ -4,9 +4,9 @@ import "time"
 
 const (
 	ItemIDGoldBar = 457  // Thỏi vàng (500M vàng)
-	ItemIDTDLT    = 521  // Tự động luyện tập (icon 4387)
-	ItemIDTDLT2   = 1523 // Tự động luyện tập (biến thể sự kiện)
-	ItemIDTDLT3   = 1524 // Tự động luyện tập (biến thể sự kiện)
+	ItemIDTDLT    = 521  // Tự động luyện tập 1 (20 phút · 1 ngọc · icon 4387)
+	ItemIDTDLT2   = 1523 // Tự động luyện tập 2 (200 phút · 9 ngọc)
+	ItemIDTDLT3   = 1524 // Tự động luyện tập 3 (500 phút · 22 ngọc)
 	ItemIDNhoTim  = 211  // Nho tím (+100% thể lực)
 	ItemIDNhoXanh = 212  // Nho xanh (+20% thể lực)
 	ItemIDPorata1 = 454  // Bông tai Porata Cấp 1
@@ -16,6 +16,16 @@ const (
 	DefaultSocketPort = 20348
 	DefaultWebPort    = 20349
 )
+
+// NormalizeTdltItemID khóa cứng 3 gói TĐLT hợp lệ tại Santa (521=20p/1n, 1523=200p/9n, 1524=500p/22n).
+func NormalizeTdltItemID(id int) int {
+	switch id {
+	case ItemIDTDLT, ItemIDTDLT2, ItemIDTDLT3:
+		return id
+	default:
+		return ItemIDTDLT
+	}
+}
 
 // SkillInfo thông tin 1 chiêu thức thật nhân vật đã học (đồng bộ live từ C# / Rust).
 type SkillInfo struct {
