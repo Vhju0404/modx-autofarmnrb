@@ -127,6 +127,10 @@ namespace Mod.UpSmPro
                 w.WriteNumber("mp_full", inGame ? me.cMPFull : 0);
                 w.WriteNumber("stamina", inGame ? me.cStamina : 0);
                 w.WriteNumber("max_stamina", inGame ? me.cMaxStamina : 0);
+                int curTaskId = inGame ? ((me.taskMaint != null && me.taskMaint.taskId > 0) ? me.taskMaint.taskId : me.ctaskId) : 0;
+                w.WriteNumber("task_id", curTaskId > 0 ? curTaskId : 0);
+                bool hasGrape = inGame && (GameOps.FindBagIndexByTemplate(UpSmProConfig.ItemNhoXanh) >= 0 || GameOps.FindBagIndexByTemplate(UpSmProConfig.ItemNhoTim) >= 0);
+                w.WriteBoolean("has_grape", hasGrape);
                 w.WriteNumber("power", inGame ? me.cPower : 0);
                 w.WriteNumber("potential", inGame ? me.cTiemNang : 0);
                 w.WriteNumber("gold", inGame ? me.xu : 0);

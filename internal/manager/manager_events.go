@@ -141,6 +141,11 @@ func (m *Manager) handleTelemetry(accountID string, t socket.TelemetryPayload) {
 	rt.MPFull = t.MPFull
 	rt.Stamina = t.Stamina
 	rt.MaxStamina = t.MaxStamina
+	if t.TaskID > 0 {
+		rt.TaskID = t.TaskID
+	}
+	rt.HasGrape = t.HasGrape
+	recoveredStamina := rt.StaminaEmpty && t.MaxStamina > 0 && t.Stamina > 0
 	rt.Power = t.Power
 	rt.Potential = t.Potential
 	rt.Gold = t.Gold
@@ -219,6 +224,12 @@ func (m *Manager) handleTelemetry(accountID string, t socket.TelemetryPayload) {
 	m.mu.Unlock()
 
 	if hasAcc {
+		if recoveredStamina {
+			m.clearStaminaEmptyIfRecovered(accountID, acc)
+		}
+		if t.TaskID > 0 {
+			m.MaybeAssignSmartMapOnLogin(accountID, t.TaskID)
+		}
 		m.updateNrbProgressFromTelemetry(accountID, acc, t)
 	}
 
@@ -329,6 +340,9 @@ func (m *Manager) handleEvent(accountID string, e socket.EventPayload) {
 
 	case "server_maintenance":
 		m.RecordServerMaintenance(accountID, e.Message)
+	case "stamina_empty":
+		m.HandleStaminaEmpty(accountID, e.Message)
+		return
 	case "captcha_result":
 		msg := strings.ToLower(strings.TrimSpace(e.Message))
 		if msg == "ok" || msg == "wrong" {

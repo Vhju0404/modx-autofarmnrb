@@ -56,6 +56,12 @@ namespace Mod.UpSmPro
         private long lastObservedPower;
         private int lastTargetMobId = -1;
         private int sameMobMissCount;
+        private int consecutiveZeroHitMobs;
+        private long combatBackoffUntilAtMs;
+        private long lastSkillSwitchAtMs;
+        private long lastCombatMoveAtMs;
+        private long staminaEmptySinceAtMs;
+        private bool staminaEmptyReported;
         private int moveMobStuckTicks;
         private readonly UpSmProMobWatchdog mobWatchdog = new UpSmProMobWatchdog();
         private readonly HashSet<int> lastAttackMobIds = new HashSet<int>();
@@ -107,6 +113,12 @@ namespace Mod.UpSmPro
             recentAttackedMobs.Clear();
             moveMobStuckTicks = 0;
             sameMobMissCount = 0;
+            consecutiveZeroHitMobs = 0;
+            combatBackoffUntilAtMs = 0;
+            lastSkillSwitchAtMs = 0;
+            lastCombatMoveAtMs = 0;
+            staminaEmptySinceAtMs = 0;
+            staminaEmptyReported = false;
             airHover = default;
             waitMobSinceAtMs = 0;
             mobWatchdog.Reset();
@@ -199,6 +211,12 @@ namespace Mod.UpSmPro
             recentAttackedMobs.Clear();
             moveMobStuckTicks = 0;
             sameMobMissCount = 0;
+            consecutiveZeroHitMobs = 0;
+            combatBackoffUntilAtMs = 0;
+            lastSkillSwitchAtMs = 0;
+            lastCombatMoveAtMs = 0;
+            staminaEmptySinceAtMs = 0;
+            staminaEmptyReported = false;
             airHover = default;
             waitMobSinceAtMs = 0;
             mobWatchdog.Reset();
@@ -398,6 +416,33 @@ namespace Mod.UpSmPro
 
             // Tiện ích thụ động (Nho, Xin đậu bang, Cây đậu, Tiềm năng, Bông tai Porata, Vứt/Dùng item theo ID)
             ShopBag.TickPassiveUtilities(me, Config, lastMapLoadAtMs, nowMs);
+
+            // Phát hiện Hết thể lực không còn nho (duy trì >= 3s sau khi đã load túi) để QLTK báo rõ & tự chuyển sang acc kế tiếp
+            if (!Config.IsReceiver && !Trade.IsActive && !NrbGoalReached)
+            {
+                bool hasGrape = GameOps.FindBagIndexByTemplate(UpSmProConfig.ItemNhoXanh) >= 0
+                    || GameOps.FindBagIndexByTemplate(UpSmProConfig.ItemNhoTim) >= 0;
+                bool bagReady = me.arrItemBag != null && me.arrItemBag.Length > 0;
+                bool outOfStamina = me.cMaxStamina > 0 && me.cStamina <= 0 && bagReady && (!Config.AutoEatGrape || !hasGrape);
+                if (outOfStamina)
+                {
+                    if (staminaEmptySinceAtMs == 0L) staminaEmptySinceAtMs = nowMs;
+                    else if (!staminaEmptyReported && nowMs - staminaEmptySinceAtMs >= 3000L)
+                    {
+                        staminaEmptyReported = true;
+                        string reason = !Config.AutoEatGrape
+                            ? $"Hết thể lực (0/{me.cMaxStamina}, đang tắt ăn nho)"
+                            : $"Hết thể lực (0/{me.cMaxStamina}, không còn nho)";
+                        SetStatus("StaminaEmpty", reason);
+                        OnEmitEvent?.Invoke("stamina_empty", reason);
+                    }
+                }
+                else if (me.cStamina > 0)
+                {
+                    staminaEmptySinceAtMs = 0L;
+                    staminaEmptyReported = false;
+                }
+            }
 
             // Nếu đang ở trạng thái Goback về nhà ăn đùi gà (do chết hoặc hết KI)
             int homeMap = UpSmProGoback.HomeMapForGender(me.cgender);

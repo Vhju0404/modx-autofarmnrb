@@ -9,14 +9,22 @@ namespace Mod.UpSmPro
     /// </summary>
     public sealed class UpSmProAutoTuner
     {
-        public const long InitialExtraMarginMs = 28;
+        public const long InitialExtraMarginMs = 24;
         public const long MinExtraMarginMs = 6;
-        public const long MaxExtraMarginMs = 140;
-        public const long HardMinAutoCdMs = 304;
+        public const long MaxExtraMarginMs = 260;
+        public const long InitialServerFloorMs = 415;
+        public const long HardMinAutoCdMs = 385;
+        public const long MaxServerFloorMs = 560;
+        public const long WallLockDurationMs = 60_000;
         private const ushort MissWindowMask = 0x03FF; // 10-shot rolling window
         private const int MissWindowLen = 10;
 
         public long ExtraMarginMs { get; set; } = InitialExtraMarginMs;
+        public long DynamicFloorMs { get; set; } = InitialServerFloorMs;
+        private long wallFloorMs;
+        private long wallFloorUntilMs;
+        private long wallMarginMs;
+        private long wallMarginUntilMs;
         public long ConfirmedHits { get; private set; }
         public long MissedHits { get; private set; }
         public long CorpseShots { get; private set; }
@@ -103,6 +111,21 @@ namespace Mod.UpSmPro
 
         public void ResetMissStreak() => missStreak = 0;
 
+        public void OnZeroHitBreaker(long nowMs)
+        {
+            pendingSentAtMs = -1;
+            cleanStreak = 0;
+            missStreak = 0;
+            long bumpedFloor = System.Math.Min(MaxServerFloorMs, DynamicFloorMs + 20L);
+            DynamicFloorMs = bumpedFloor;
+            wallFloorMs = bumpedFloor;
+            wallFloorUntilMs = nowMs + WallLockDurationMs;
+            long bumpedMg = System.Math.Min(MaxExtraMarginMs, ExtraMarginMs + 12L);
+            ExtraMarginMs = bumpedMg;
+            wallMarginMs = bumpedMg;
+            wallMarginUntilMs = nowMs + WallLockDurationMs;
+        }
+
         public void OnZoneChange()
         {
             pendingSentAtMs = -1;
@@ -113,6 +136,8 @@ namespace Mod.UpSmPro
             backoffEvents = 0;
             if (ExtraMarginMs > 72L)
                 ExtraMarginMs = 56L;
+            if (DynamicFloorMs > 450L)
+                DynamicFloorMs = 425L;
         }
 
         public long ComputeCooldownMs(int skillTemplateId, int baseCooldownMs, string paceMode)
@@ -121,10 +146,10 @@ namespace Mod.UpSmPro
             if (UpSmProCombatHelper.SlowExtraCdSkillIds.Contains(skillTemplateId))
                 return cd + 500L;
             if (string.Equals(paceMode, "auto", StringComparison.OrdinalIgnoreCase))
-                return System.Math.Max(HardMinAutoCdMs, cd + ExtraMarginMs);
+                return System.Math.Max(HardMinAutoCdMs, System.Math.Max(DynamicFloorMs, cd + ExtraMarginMs));
             if (string.Equals(paceMode, "turbo", StringComparison.OrdinalIgnoreCase))
-                return System.Math.Max(390L, cd * 11L / 10L);
-            return System.Math.Max(415L, cd * 6L / 5L);
+                return System.Math.Max(InitialServerFloorMs, cd * 11L / 10L);
+            return System.Math.Max(InitialServerFloorMs, cd * 6L / 5L);
         }
 
         public void OnAttackSent(long nowMs, long lastConfirmMs, long effectiveCdMs, bool autoMode, bool soloZone, bool inWarmup, bool prevTargetsDead = false)

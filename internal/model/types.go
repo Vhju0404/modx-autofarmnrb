@@ -83,6 +83,7 @@ type Account struct {
 	TargetPower      int64 `json:"target_power,omitempty"`
 	TargetGold       int64 `json:"target_gold,omitempty"`
 	TargetNrbPouches int   `json:"target_nrb_pouches,omitempty"` // 0 = theo Settings chung (mặc định 2)
+	TaskID           int   `json:"task_id,omitempty"`            // ID nhiệm vụ chính tuyến mới nhất (dùng cho tự chia map)
 
 	// Thông tin khóa & đồng bộ kho cho Auto Gom Túi NR Băng
 	CharID          int    `json:"char_id,omitempty"`
@@ -168,8 +169,10 @@ type Settings struct {
 	MaxMobHP        int64  `json:"max_mob_hp"`         // Lọc HP quái tối đa (0 = tắt)
 	TargetMobName       string `json:"target_mob_name"`        // Lọc đánh theo tên quái (rỗng = mọi quái)
 	KsSkipHpPct         int    `json:"ks_skip_hp_pct"`         // KS vàng: bỏ qua quái dưới % HP khi có đối thủ đang đánh trong khu (0 = tắt)
-	SwitchZoneWhenEmpty bool   `json:"switch_zone_when_empty"` // Tự đổi sang khu 0 người / ít người nhất khi hết quái sống
-	KilisAmuletMinutes  int    `json:"kilis_amulet_minutes"`   // Map 181 Ôsin: tự mua Bùa hỗ trợ Kilis (0 = tắt | 10 | 60 | 530 phút)
+	SwitchZoneWhenEmpty  bool   `json:"switch_zone_when_empty"`  // Tự đổi sang khu 0 người / ít người nhất khi hết quái sống
+	KilisAmuletMinutes   int    `json:"kilis_amulet_minutes"`    // Map 181 Ôsin: tự mua Bùa hỗ trợ Kilis (0 = tắt | 10 | 60 | 530 phút)
+	SmartMapSplitEnabled bool   `json:"smart_map_split_enabled"` // Quét nhiệm vụ từng acc & tự rải đều trong SmartMapPool (né 4 map đầu)
+	SmartMapPool         []int  `json:"smart_map_pool"`          // Danh sách map tích sẵn dùng cho tự rải theo nhiệm vụ
 
 	// 2. Chế độ Train mượt & Combo 27 Skill
 	TrainMode          string  `json:"train_mode"`            // "tdlt" (dùng TĐLT) | "chay" (up chay không TĐLT)
@@ -202,9 +205,10 @@ type Settings struct {
 	CharmItemIDs       []int  `json:"charm_item_ids"`
 	EatBeanHpPct       int    `json:"eat_bean_hp_pct"`
 	EatBeanMpPct       int    `json:"eat_bean_mp_pct"`
-	AutoEatGrape       bool   `json:"auto_eat_grape"`
-	EatGrapeStaminaPct int    `json:"eat_grape_stamina_pct"`
-	GrapePreference    string `json:"grape_preference"` // "auto" | "green" | "purple"
+	AutoEatGrape          bool   `json:"auto_eat_grape"`
+	EatGrapeStaminaPct    int    `json:"eat_grape_stamina_pct"`
+	GrapePreference       string `json:"grape_preference"`          // "auto" | "green" | "purple"
+	AutoRotateOnNoStamina bool   `json:"auto_rotate_on_no_stamina"` // Hết thể lực (không nho / tắt ăn nho) -> báo rõ, dừng acc & bật acc kế tiếp
 	AutoHarvestPea     bool   `json:"auto_harvest_pea"`
 	AutoAskClanBean    bool   `json:"auto_ask_clan_bean"`
 	AutoUpPotential    bool   `json:"auto_up_potential"`
@@ -307,8 +311,10 @@ func DefaultSettings() Settings {
 		MaxMobHP:       0,
 		TargetMobName:       "",
 		KsSkipHpPct:         0,
-		SwitchZoneWhenEmpty: false,
-		KilisAmuletMinutes:  0,
+		SwitchZoneWhenEmpty:  false,
+		KilisAmuletMinutes:   0,
+		SmartMapSplitEnabled: false,
+		SmartMapPool:         []int{},
 
 		TrainMode:        "tdlt",
 		TeleToMobTDLT:    false,
@@ -338,9 +344,10 @@ func DefaultSettings() Settings {
 		CharmItemIDs:       []int{213, 214, 219},
 		EatBeanHpPct:       25,
 		EatBeanMpPct:       20,
-		AutoEatGrape:       true,
-		EatGrapeStaminaPct: 20,
-		GrapePreference:    "auto",
+		AutoEatGrape:          true,
+		EatGrapeStaminaPct:    20,
+		GrapePreference:       "auto",
+		AutoRotateOnNoStamina: true,
 		AutoHarvestPea:     true,
 		AutoAskClanBean:    false,
 		AutoUpPotential:    false,
@@ -438,6 +445,9 @@ type AccountRuntime struct {
 	MPFull        int64       `json:"mp_full"`
 	Stamina       int         `json:"stamina"`
 	MaxStamina    int         `json:"max_stamina"`
+	TaskID        int         `json:"task_id"`
+	HasGrape      bool        `json:"has_grape"`
+	StaminaEmpty  bool        `json:"stamina_empty"`
 	Power         int64       `json:"power"`
 	Potential     int64       `json:"potential"`
 	Gold          int64       `json:"gold"`

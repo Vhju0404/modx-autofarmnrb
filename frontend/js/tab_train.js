@@ -141,7 +141,7 @@ window.TAB_TRAIN = {
               <select id="tPaceMode">
                 <option value="auto" ${cfg.attack_pace_mode === "auto" ? "selected" : ""}>⚡ Auto-Tuner Sát Trần (Tự dò ms nhanh nhất theo server &amp; ping)</option>
                 <option value="safe_pc" ${cfg.attack_pace_mode === "safe_pc" ? "selected" : ""}>🛡 Chuẩn Mod PC (≥415ms, cd×1.2 — 0 miss/0 kick)</option>
-                <option value="turbo" ${cfg.attack_pace_mode === "turbo" ? "selected" : ""}>🔥 Turbo Cố Định (≥390ms, cd×1.1)</option>
+                <option value="turbo" ${cfg.attack_pace_mode === "turbo" ? "selected" : ""}>🔥 Turbo Cố Định (≥415ms, cd×1.1)</option>
               </select>
             </div>
             <div class="form-field"><label>Chế độ chọn Skill</label>
@@ -240,6 +240,7 @@ window.TAB_TRAIN = {
           <div class="toggle-row">
             <label class="chk-pill"><input type="checkbox" id="tAutoFusion" ${cfg.auto_fusion_porata ? "checked" : ""} /> 🔮 Auto Hợp Thể Bông Tai (454/921/1884)</label>
             <label class="chk-pill"><input type="checkbox" id="tAutoGrape" ${cfg.auto_eat_grape ? "checked" : ""} /> Tự ăn Nho</label>
+            <label class="chk-pill" title="Khi thể lực về 0 và không còn Nho (hoặc tắt ăn nho): báo Hết thể lực, dừng acc và bật acc Farm tiếp theo"><input type="checkbox" id="tRotateNoStamina" ${cfg.auto_rotate_on_no_stamina !== false ? "checked" : ""} /> ⚡ Hết thể lực → tự đổi acc khác</label>
             <label class="chk-pill"><input type="checkbox" id="tHarvestPea" ${cfg.auto_harvest_pea ? "checked" : ""} /> Thu hoạch cây đậu</label>
             <label class="chk-pill"><input type="checkbox" id="tClanBean" ${cfg.auto_ask_clan_bean ? "checked" : ""} /> Xin đậu bang</label>
             <label class="chk-pill"><input type="checkbox" id="tAutoCharm" ${cfg.auto_buy_charm ? "checked" : ""} /> Tự mua Bùa BHM</label>
@@ -267,8 +268,8 @@ window.TAB_TRAIN = {
             <div class="form-field"><label>Giữ trang bị ≥ N sao pha lê</label><input id="tMinStar" type="number" min="1" max="8" value="${cfg.min_keep_stars ?? 3}" /></div>
             <div class="form-field"><label>Ngưỡng vàng đi mua Thỏi Vàng</label><input id="tBarThr" type="number" value="${cfg.gold_bar_threshold ?? 1900000000}" /></div>
             <div class="form-field"><label>ID vật phẩm nhặt thêm (phẩy)</label><input id="tPickIds" value="${(cfg.pick_item_ids || []).join(",")}" oninput="APP_STATE.dirtyTabs.train=true;window.BAG_PICKER&&BAG_PICKER.syncHighlights()" /></div>
-            <div class="form-field"><label>🚫 ID vật phẩm KHÔNG NHẶT (chuẩn Mod DP, khóa NRB)</label><input id="tIgnorePickIds" value="${(cfg.ignore_pick_item_ids || []).join(",")}" placeholder="vd: 225,220,221,441,74..." oninput="APP_STATE.dirtyTabs.train=true;window.BAG_PICKER&&BAG_PICKER.syncHighlights()" /></div>
-            <div class="form-field"><label>ID item tự vứt tại bãi (khóa SKH/TV/TĐLT/Porata/HD/TL)</label><input id="tDropIds" value="${(cfg.drop_item_ids || []).join(",")}" placeholder="vd: 0, 171, 225, 190..." oninput="TAB_TRAIN.onDropIdsInput(this.value)" /></div>
+            <div class="form-field"><label>🚫 ID vật phẩm KHÔNG NHẶT (đã mở khóa NRB — nhập ID nào bỏ nhặt ID đó)</label><input id="tIgnorePickIds" value="${(cfg.ignore_pick_item_ids || []).join(",")}" placeholder="vd: 925,926,927,928,929,930,931,225..." oninput="APP_STATE.dirtyTabs.train=true;window.BAG_PICKER&&BAG_PICKER.syncHighlights()" /></div>
+            <div class="form-field"><label>ID item tự vứt tại bãi (đã mở khóa NRB; vẫn khóa SKH/TV/TĐLT/Porata/HD/TL)</label><input id="tDropIds" value="${(cfg.drop_item_ids || []).join(",")}" placeholder="vd: 925,926,927,225,190..." oninput="TAB_TRAIN.onDropIdsInput(this.value)" /></div>
             <div class="form-field"><label>ID item tự dùng (tự nhận icon buff ItemTime)</label><input id="tUseIds" value="${(cfg.use_item_ids || []).join(",")}" placeholder="vd: 381,382,383,384,385" oninput="TAB_TRAIN.onUseIdsInput(this.value)" /></div>
             <div class="form-field"><label>Chu kỳ dùng lại item ko icon buff (giây)</label><input id="tUseInterval" type="number" min="5" max="7200" value="${cfg.use_item_interval_sec ?? 600}" /></div>
           </div>
@@ -504,6 +505,7 @@ window.TAB_TRAIN = {
       charm_item_ids: Array.from(this._draftCharms || []),
       potential_mode: document.getElementById("tPotMode").value,
       auto_eat_grape: document.getElementById("tAutoGrape").checked,
+      auto_rotate_on_no_stamina: document.getElementById("tRotateNoStamina")?.checked !== false,
       auto_harvest_pea: document.getElementById("tHarvestPea").checked,
       auto_ask_clan_bean: document.getElementById("tClanBean").checked,
       auto_buy_charm: document.getElementById("tAutoCharm").checked,

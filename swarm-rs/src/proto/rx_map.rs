@@ -92,6 +92,7 @@ pub fn parse_load_info_map(
     let n_mob = rd.read_u8()? as usize;
     st.mobs.clear();
     st.recent_attacked_mobs.clear();
+    st.respawned_mob_ids.clear();
     st.mob_death_counted.clear();
     for idx in 0..n_mob {
         let _dis = rd.read_bool()?;
@@ -352,15 +353,16 @@ pub fn handle_mob_packet(
                 let tracked = st
                     .recent_attacked_mobs
                     .get(&m.mob_id)
-                    .map(|&t| now_ms - t <= 2200)
+                    .map(|&t| now_ms - t <= 1_200)
                     .unwrap_or(false);
                 if tracked
                     || (st.last_attack_sent_ms > 0
-                        && now_ms - st.last_attack_sent_ms <= 900
+                        && now_ms - st.last_attack_sent_ms <= 1_200
                         && (st.last_attack_mob_ids.contains(&m.mob_id)
                             || (st.last_attack_mob_ids.is_empty() && st.count_other_players() == 0)))
                 {
                     st.last_hit_confirm_ms = now_ms;
+                    st.hit_confirm_count = st.hit_confirm_count.saturating_add(1);
                 }
             }
         }
@@ -402,11 +404,11 @@ pub fn handle_mob_packet(
                 let tracked = st
                     .recent_attacked_mobs
                     .get(&mob_id)
-                    .map(|&t| now_ms - t <= 2200)
+                    .map(|&t| now_ms - t <= 1_200)
                     .unwrap_or(false);
                 let solo_aoe = !tracked
                     && st.last_attack_sent_ms > 0
-                    && now_ms - st.last_attack_sent_ms <= 2200
+                    && now_ms - st.last_attack_sent_ms <= 1_200
                     && st.last_attack_mob_ids.is_empty()
                     && (st.count_other_players() == 0
                         || ((mx - st.cx).abs() <= 240 && (my - st.cy).abs() <= 180));
@@ -414,6 +416,7 @@ pub fn handle_mob_packet(
                     st.mob_death_counted.insert(mob_id);
                     st.recent_attacked_mobs.remove(&mob_id);
                     st.last_hit_confirm_ms = now_ms;
+                    st.hit_confirm_count = st.hit_confirm_count.saturating_add(1);
                     st.mobs_killed += 1;
                 }
             }
@@ -440,6 +443,9 @@ pub fn handle_mob_packet(
                 m.status = 5;
                 m.is_die = false;
                 st.mob_death_counted.remove(&mid);
+                if st.respawned_mob_ids.len() < 64 && !st.respawned_mob_ids.contains(&mid) {
+                    st.respawned_mob_ids.push(mid);
+                }
             }
         }
         -11 => {
@@ -469,6 +475,60 @@ fn revive_mob_if_marked_dead(st: &mut SessionState, idx: usize) {
             }
         }
     }
+}
+
+/// Decode `cmd=74` (`NPC_CHANGE` — quái chết biến thành vật phẩm đất), khớp 1-1 `auto-up-sm-pro v2.6.4`.
+pub fn handle_mob_change_drop(
+    rd: &mut Reader<'_>,
+    st: &mut SessionState,
+    now_ms: i64,
+) -> io::Result<()> {
+    let idx = rd.read_u8()? as usize;
+    let (mx, my, mob_id, was_alive) = if let Some(m) = st.mobs.get_mut(idx) {
+        let alive = !m.is_die && m.status != 0;
+        m.hp = 0;
+        m.is_die = true;
+        m.status = 0;
+        (m.x, m.y, m.mob_id, alive)
+    } else {
+        (0, 0, idx as u8, false)
+    };
+    if was_alive && !st.mob_death_counted.contains(&mob_id) {
+        let tracked = st
+            .recent_attacked_mobs
+            .get(&mob_id)
+            .map(|&t| now_ms - t <= 1_200)
+            .unwrap_or(false);
+        let solo_aoe = !tracked
+            && st.last_attack_sent_ms > 0
+            && now_ms - st.last_attack_sent_ms <= 1_200
+            && st.last_attack_mob_ids.is_empty()
+            && (st.count_other_players() == 0
+                || ((mx - st.cx).abs() <= 240 && (my - st.cy).abs() <= 180));
+        if tracked || solo_aoe {
+            st.mob_death_counted.insert(mob_id);
+            st.recent_attacked_mobs.remove(&mob_id);
+            st.last_hit_confirm_ms = now_ms;
+            st.hit_confirm_count = st.hit_confirm_count.saturating_add(1);
+            st.mobs_killed += 1;
+        }
+    }
+    if was_alive && rd.remaining() >= 8 {
+        let imid = rd.read_i16()?;
+        let tid = rd.read_i16()?;
+        let ix = rd.read_i16()?;
+        let iy = rd.read_i16()?;
+        if !st.items.iter().any(|i| i.item_map_id == imid) {
+            st.items.push(ItemMapState {
+                item_map_id: imid,
+                template_id: tid,
+                x: if ix != 0 { ix } else { mx },
+                y: if iy != 0 { iy } else { my },
+                player_id: 0,
+            });
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

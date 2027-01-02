@@ -141,6 +141,7 @@ func (s *Store) GetSettings() model.Settings {
 	cp.UseItemIDs = append([]int(nil), s.Settings.UseItemIDs...)
 	cp.NrbPouchItemIDs = append([]int(nil), s.Settings.NrbPouchItemIDs...)
 	cp.TargetItemIDs = append([]int(nil), s.Settings.TargetItemIDs...)
+	cp.SmartMapPool = append([]int(nil), s.Settings.SmartMapPool...)
 	return cp
 }
 

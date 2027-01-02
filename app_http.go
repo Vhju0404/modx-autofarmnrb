@@ -18,6 +18,8 @@ func (a *App) HTTPHandler() http.Handler {
 	mux.HandleFunc("/api/health", a.handleHealth)
 	mux.HandleFunc("/api/state", a.handleGetState)
 	mux.HandleFunc("/api/events", a.handleSSE)
+	mux.HandleFunc("/api/update/check", a.handleUpdateCheck)
+	mux.HandleFunc("/api/update/apply", a.handleUpdateApply)
 
 	// Tài khoản
 	mux.HandleFunc("/api/accounts", a.handleAccounts)
@@ -78,7 +80,7 @@ func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"ok":          true,
 		"app":         "MOD X · H TEAM — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi",
-		"version":     "1.0.7",
+		"version":     strings.TrimPrefix(AppVersion, "v"),
 		"web_port":    a.WebPort(),
 		"socket_port": a.Store.GetSettings().SocketPort,
 		"time":        model.NowUnixMs(),

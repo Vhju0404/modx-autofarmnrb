@@ -22,6 +22,9 @@ namespace Mod.UpSmPro
         public void Blacklist(int mobId, long nowMs, long ttlMs)
             => blockedUntilMs[mobId] = nowMs + ttlMs;
 
+        public void Unblacklist(int mobId)
+            => blockedUntilMs.Remove(mobId);
+
         public bool IsBlocked(int mobId, long nowMs)
         {
             if (!blockedUntilMs.TryGetValue(mobId, out long until)) return false;

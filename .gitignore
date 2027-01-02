@@ -27,6 +27,8 @@ rms/
 /client/src/bin/
 /client/src/obj/
 /swarm-rs/target/
+/updater-rs/target/
+target/
 *.exe
 *.exe~
 *.zip

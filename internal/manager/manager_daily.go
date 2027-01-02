@@ -32,6 +32,7 @@ type dailyAccountRecord struct {
 	HasObservedPouches  bool   `json:"has_observed_pouches,omitempty"`
 	NrbDailyDone        bool   `json:"nrb_daily_done,omitempty"`
 	NrbGomDone          bool   `json:"nrb_gom_done,omitempty"`
+	StaminaEmpty        bool   `json:"stamina_empty,omitempty"`
 }
 
 type dailyPersistedState struct {
@@ -183,6 +184,7 @@ func (d *dailyTracker) ensureRecordLocked(accountID, server string, now time.Tim
 		rec.NrbPouchesGommed = 0
 		rec.NrbDailyDone = false
 		rec.NrbGomDone = false
+		rec.StaminaEmpty = false
 		d.dirty = true
 	}
 	return rec

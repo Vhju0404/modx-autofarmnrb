@@ -1,6 +1,13 @@
-# MOD X · H TEAM — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.7
+# MOD X · H TEAM — Auto Farm Bộ Ngọc Rồng Băng & Gom Túi v1.0.8
 
 Tool chuyên dụng farm **Túi Ngọc Rồng Sao Băng / Bộ Ngọc Rồng Băng (tối đa 2 túi/ngày/acc)** trên nền farm siêu tốc & tự động gom toàn bộ túi về **1 Acc Nhận** cùng Server. 100% Clean-Room, mã nguồn mở, 0% Keylog.
+
+## Điểm mới v1.0.8
+- **Mở khóa NRB chủ động cho 🚫 Không nhặt & 🗑 Tự vứt (đồng bộ 4 tầng UI ↔ Go ↔ Rust ↔ C#):** nếu người dùng chủ động nhập ID bộ viên NRB (`925..931`) hoặc Túi NRB (`1958`) vào `Không nhặt` / `Tự vứt`, tool sẽ thực thi đúng danh sách đã nhập (thêm nút chọn nhanh **❄️ 7 viên NRB** trong Hành Trang Live). Khi không nhập vẫn giữ bảo vệ NRB mặc định; `Tự dùng` và `Tự bán rác` vẫn khóa cứng NRB và đồ giá trị.
+- **Port lõi đánh quái siêu mượt Up SM Pro v2.6.4 + Fresh DNS (`Rust & C# 1-1`):** bộ điều tiết nhịp đánh FIFO 16 đòn (`415..560ms`, khóa tường `60s`), xác nhận đòn `cmd=74`, blacklist ngắn `3.5s` tự mở khóa `0ms` ngay khi quái hồi sinh (`cmd=-13`), cầu dao 3 quái hụt `3.5s` + đổi khu chống loop tele, tách nhịp đánh thường (`Không TĐLT` đúng 1 mục tiêu/đòn) song hành mượt với `TĐLT`, và Fresh DNS UDP:53 (`1.1.1.1`/`8.8.8.8`) + Win2012R2 TCP KeepAlive (`15s/5s`) chống kẹt vào lại game.
+- **Cảnh báo ⚡ Hết thể lực & tự xoay acc farm tiếp theo:** phát hiện acc hết thể lực (`<= 0` quá `3s` khi hết đậu / tắt ăn đậu), gắn nhãn **⚡ Hết thể lực** trên bảng QLTK (lưu bền trong `daily_runtime.json`, tự xóa khi sang ngày mới / Reset NRB / hồi thể lực), báo Nhật ký + Telegram, dừng acc cạn thể lực và tự động chạy acc farm tiếp theo trong danh sách.
+- **🧠 Rải Map Thông Minh Theo Nhiệm Vụ (`TaskID`) trong nhóm map bạn chọn:** tự đọc `TaskID` live của từng acc, lọc đúng các map hợp lệ theo nhiệm vụ trong danh sách map người dùng tick, ưu tiên tránh 4 map đầu đông người nếu nhóm tick có map cao hơn, cân bằng tải theo từng Server và tự bật tách khu.
+- **Tích hợp trình cập nhật tự động `update.exe` (Pure Rust Win32 — Win Server 2012 R2–Win 11):** tự kiểm tra bản mới từ `antibug.online` / GitHub Releases, tải & cập nhật toàn bộ QLTK + client bằng 1 bấm **⬆ Cập nhật** mà **bảo toàn cứng 100% thư mục `data/`**.
 
 ## Điểm mới v1.0.7
 - **Tùy chọn mua 3 gói TĐLT tại NPC Santa (Map 5) đồng bộ 4 tầng (`UI ↔ Go ↔ C# ↔ Rust`):** hỗ trợ chọn trực tiếp **TĐLT 1 (`521` · 20 phút · 1 ngọc)**, **TĐLT 2 (`1523` · 200 phút · 9 ngọc)** hoặc **TĐLT 3 (`1524` · 500 phút · 22 ngọc)** trong mục 2 tab **⚔️ Map & Farm Nhanh**, giúp giảm số lần chạy qua lại Santa. Khóa chặt allowlist `521/1523/1524`, kiểm ngưỡng ngọc thật (`1/9/22` ngọc), tiếp cận Santa theo bước `<= 96px` chống `RESET_POINT` khi hết TĐLT, chừa nhịp settle `1.2s` + thử lại 1 lần (fallback `521` nếu túi chưa có `521`) và vá fallback Hồng ngọc (`buyType=3`) theo đúng gói đang mua.

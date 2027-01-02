@@ -483,7 +483,7 @@ namespace Mod.UpSmPro
             int tplId = it.template.id;
             if (!cfg.DropItemIds.Contains(tplId)) return false;
             int type = it.template.type;
-            if (IsProtectedDropItem(tplId, type) || NrbInventory.IsNrbProtectedId(tplId, cfg.NrbPouchItemIds)) return false;
+            if (IsProtectedDropItem(tplId, type)) return false;
             if (GameOps.IsSkhItem(it)) return false;
             if (type >= 0 && type <= 4
                 && (IsProtectedEquipmentTemplate(it.template)

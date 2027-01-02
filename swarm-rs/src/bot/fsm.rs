@@ -70,10 +70,15 @@ pub struct BotFsm {
     pub(crate) last_move_ms: i64,
     pub(crate) last_target_mob_id: Option<u8>,
     pub(crate) same_mob_miss_count: u8,
+    pub(crate) consecutive_zero_hit_mobs: u8,
+    pub(crate) combat_backoff_until_ms: i64,
+    pub(crate) last_skill_switch_ms: i64,
     pub(crate) move_mob_stuck_ticks: u8,
     pub(crate) air_hover: AirHoverState,
     pub(crate) wait_mob_since_ms: i64,
     pub(crate) wrong_zone_since_ms: i64,
+    pub(crate) stamina_empty_since_ms: i64,
+    pub(crate) stamina_empty_reported: bool,
     entered_target_farm: bool,
     pub(crate) session_start_ms: i64,
 
@@ -131,10 +136,15 @@ impl BotFsm {
             last_move_ms: 0,
             last_target_mob_id: None,
             same_mob_miss_count: 0,
+            consecutive_zero_hit_mobs: 0,
+            combat_backoff_until_ms: 0,
+            last_skill_switch_ms: 0,
             move_mob_stuck_ticks: 0,
             air_hover: AirHoverState::default(),
             wait_mob_since_ms: 0,
             wrong_zone_since_ms: 0,
+            stamina_empty_since_ms: 0,
+            stamina_empty_reported: false,
             entered_target_farm: false,
             session_start_ms: 0,
             captcha_last_sent_ms: 0,
@@ -386,6 +396,33 @@ impl BotFsm {
 
         // Tiện ích thụ động (Nho, Xin đậu bang, Cây đậu, Tiềm năng, Bông tai Porata, Vứt/Dùng item theo ID)
         self.shop_bag.tick_passive(st, &self.profile, world, now_ms, out_pkts);
+
+        // Phát hiện Hết thể lực không còn nho (duy trì >= 3s sau khi đã load túi) để QLTK báo rõ & tự chuyển sang acc kế tiếp
+        if !self.profile.is_receiver() && !self.trade.is_active() && !self.nrb_goal_reached {
+            let has_grape = crate::bot::shop_bag::pick_grape_slot(st, "auto").is_some();
+            let bag_ready = !st.bag.is_empty();
+            let out_of_stamina = st.max_stamina > 0
+                && st.stamina <= 0
+                && bag_ready
+                && (!self.profile.auto_eat_grape || !has_grape);
+            if out_of_stamina {
+                if self.stamina_empty_since_ms == 0 {
+                    self.stamina_empty_since_ms = now_ms;
+                } else if !self.stamina_empty_reported && now_ms - self.stamina_empty_since_ms >= 3_000 {
+                    self.stamina_empty_reported = true;
+                    let reason = if !self.profile.auto_eat_grape {
+                        format!("Hết thể lực (0/{}, đang tắt ăn nho)", st.max_stamina)
+                    } else {
+                        format!("Hết thể lực (0/{}, không còn nho)", st.max_stamina)
+                    };
+                    self.set_status("StaminaEmpty", reason.clone());
+                    self.outbound.push(OutboundEvent::Event { kind: "stamina_empty".into(), message: reason });
+                }
+            } else if st.stamina > 0 {
+                self.stamina_empty_since_ms = 0;
+                self.stamina_empty_reported = false;
+            }
+        }
 
         // Chạy Navigator nếu đang di chuyển sang map khác
         if self.nav.is_busy() {

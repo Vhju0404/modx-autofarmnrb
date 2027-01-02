@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use crate::proto::codec::{Packet, Reader};
 use crate::proto::rx_map::{
-    handle_map_info, handle_mob_packet, parse_load_point, parse_other_char, read_item_array, recount_potions,
+    handle_map_info, handle_mob_change_drop, handle_mob_packet, parse_load_point, parse_other_char,
+    read_item_array, recount_potions,
 };
 use crate::proto::rx_static::{parse_item_new, parse_tile_set};
 use crate::proto::rx_world::{handle_not_map, handle_sub_command, maybe_send_client_ok};
@@ -591,14 +592,18 @@ fn dispatch_inner(
             if delta > 0 {
                 st.last_exp_ms = now_ms;
                 st.last_power_seen = st.power;
-                // Chỉ dùng EXP làm ACK cho skill diện rộng không ghi mob_id; skill chỉ mục tiêu xác nhận thẳng qua -9/-12/45 (tránh MobMe làm nhiễu)
+                // Chỉ dùng EXP làm ACK cho skill diện rộng không ghi mob_id; skill chỉ mục tiêu xác nhận thẳng qua -9/-12/45/74 (tránh MobMe làm nhiễu)
                 if st.last_attack_mob_ids.is_empty() && st.last_attack_sent_ms > 0 && now_ms - st.last_attack_sent_ms <= 800 {
                     st.last_hit_confirm_ms = now_ms;
+                    st.hit_confirm_count = st.hit_confirm_count.saturating_add(1);
                 }
             }
         }
         -9 | 45 | -12 | -75 | -13 | -11 | -10 => {
             handle_mob_packet(pkt.cmd, &mut rd, st, now_ms)?;
+        }
+        74 => {
+            handle_mob_change_drop(&mut rd, st, now_ms)?;
         }
         68 => {
             let imid = rd.read_i16()?;

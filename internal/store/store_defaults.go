@@ -132,6 +132,10 @@ func NormalizeSettings(cfg model.Settings) model.Settings {
 	default:
 		cfg.KilisAmuletMinutes = 0
 	}
+	cfg.SmartMapPool = normalizeIntList(cfg.SmartMapPool, 0, 250)
+	if len(cfg.SmartMapPool) == 0 {
+		cfg.SmartMapSplitEnabled = false
+	}
 
 	switch strings.ToLower(strings.TrimSpace(cfg.TrainMode)) {
 	case "tdlt", "chay":
@@ -319,6 +323,9 @@ func NormalizeAccount(a model.Account) model.Account {
 	if a.TargetNrbPouches < 0 || a.TargetNrbPouches > 99 {
 		a.TargetNrbPouches = 0
 	}
+	if a.TaskID < 0 {
+		a.TaskID = 0
+	}
 	if a.LockedCharID < 0 {
 		a.LockedCharID = 0
 	}
@@ -389,18 +396,12 @@ func normalizeIntList(in []int, minV, maxV int) []int {
 	return out
 }
 
-func normalizeIgnorePickItemIDs(in []int, nrbPouchIDs []int) []int {
-	raw := normalizeIntList(in, 0, 9999)
-	out := make([]int, 0, len(raw))
-	for _, id := range raw {
-		if !model.IsNrbProtectedItemID(id, nrbPouchIDs) {
-			out = append(out, id)
-		}
-	}
-	return out
+func normalizeIgnorePickItemIDs(in []int, _ []int) []int {
+	// Bỏ khóa NRB khi người dùng chủ động thêm ID (kể cả 925..931 hoặc 1958) vào danh sách KHÔNG nhặt.
+	return normalizeIntList(in, 0, 9999)
 }
 
-func normalizeDropItemIDs(in []int, nrbPouchIDs []int) []int {
+func normalizeDropItemIDs(in []int, _ []int) []int {
 	protected := map[int]bool{
 		model.ItemIDPorata1: true,
 		model.ItemIDPorata2: true,
@@ -418,7 +419,7 @@ func normalizeDropItemIDs(in []int, nrbPouchIDs []int) []int {
 	out := make([]int, 0, len(raw))
 	for _, id := range raw {
 		isHighEquip := (id >= 555 && id <= 567) || (id >= 650 && id <= 662) || (id >= 691 && id <= 693) || (id >= 1048 && id <= 1062)
-		if !protected[id] && !isHighEquip && !model.IsNrbProtectedItemID(id, nrbPouchIDs) {
+		if !protected[id] && !isHighEquip {
 			out = append(out, id)
 		}
 	}

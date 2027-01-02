@@ -355,7 +355,7 @@ func (a *App) handleTelegramTest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	err := notify.SendTelegram(cfg.TelegramToken, cfg.TelegramChatID,
-		"✅ Kết nối thử nghiệm thành công từ MOD X · H TEAM — Auto Farm NR Băng & Gom Túi v1.0.3")
+		"✅ Kết nối thử nghiệm thành công từ MOD X · H TEAM — Auto Farm NR Băng & Gom Túi v1.0.8")
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -455,6 +455,38 @@ func (a *App) handleHotAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "updated": n})
+		return
+	case "smart_spread_maps":
+		var ids []string
+		if rawIDs, ok := req.Params["ids"].([]interface{}); ok {
+			for _, it := range rawIDs {
+				if s, ok2 := it.(string); ok2 && strings.TrimSpace(s) != "" {
+					ids = append(ids, s)
+				}
+			}
+		}
+		var mapIDs []int
+		if rawMaps, ok := req.Params["map_ids"].([]interface{}); ok {
+			for _, it := range rawMaps {
+				if v, ok2 := it.(float64); ok2 {
+					mapIDs = append(mapIDs, int(v))
+				}
+			}
+		}
+		enabled := true
+		if v, ok := req.Params["enabled"].(bool); ok {
+			enabled = v
+		}
+		resetGoback := true
+		if v, ok := req.Params["reset_goback"].(bool); ok {
+			resetGoback = v
+		}
+		assigned, waiting, err := a.Manager.ApplySmartMapPool(ids, mapIDs, enabled, resetGoback)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "assigned": assigned, "waiting": waiting, "enabled": enabled})
 		return
 	}
 

@@ -19,6 +19,8 @@ type sseMessage struct {
 type App struct {
 	Store              *store.Store
 	Manager            *manager.Manager
+	baseDir            string
+	requestExit        func()
 	webPortOverride    int
 	socketPortOverride int
 
@@ -27,6 +29,14 @@ type App struct {
 	stateDirty   atomic.Bool
 	stopCh       chan struct{}
 	shutdownOnce sync.Once
+}
+
+func (a *App) SetBaseDir(dir string) {
+	a.baseDir = dir
+}
+
+func (a *App) SetExitFunc(fn func()) {
+	a.requestExit = fn
 }
 
 func NewApp(dataDir string, webPortOverride, socketPortOverride int) (*App, error) {

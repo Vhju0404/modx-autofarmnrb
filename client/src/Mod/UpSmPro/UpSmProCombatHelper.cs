@@ -122,10 +122,10 @@ namespace Mod.UpSmPro
             if (SlowExtraCdSkillIds.Contains(skillTemplateId))
                 return cd + 500L;
             if (string.Equals(paceMode, "auto", StringComparison.OrdinalIgnoreCase))
-                return System.Math.Max(UpSmProAutoTuner.HardMinAutoCdMs, cd + UpSmProAutoTuner.InitialExtraMarginMs);
+                return System.Math.Max(UpSmProAutoTuner.InitialServerFloorMs, cd + UpSmProAutoTuner.InitialExtraMarginMs);
             if (string.Equals(paceMode, "turbo", StringComparison.OrdinalIgnoreCase))
-                return System.Math.Max(390L, cd * 11L / 10L);
-            return System.Math.Max(415L, cd * 6L / 5L);
+                return System.Math.Max(UpSmProAutoTuner.InitialServerFloorMs, cd * 11L / 10L);
+            return System.Math.Max(UpSmProAutoTuner.InitialServerFloorMs, cd * 6L / 5L);
         }
 
         public static bool IsTdltActive()
@@ -330,7 +330,16 @@ namespace Mod.UpSmPro
             }
             if (bestInRange != null) return bestInRange;
 
-            // Pha 2: Hết quái trong tầm -> ưu tiên dứt điểm quái 1HP/mất máu, rồi quét mượt theo cụm gần nhất
+            // Pha 2: Hết quái trong tầm -> ưu tiên dứt điểm quái 1HP/mất máu và ăn thẳng quái sống gần nhất,
+            // tuyệt đối không chạy vượt qua con sống sát nách để đuổi cụm xa (tránh bị đối thủ KS!).
+            bool hasRival = HasOtherRivalUnitInMap(me);
+            bool hasCloseAlive = false;
+            for (int i = 0; i < mobs.Count; i++)
+            {
+                (int mx, int my) = MobAnchor(mobs[i]);
+                if (System.Math.Abs(me.cx - mx) + System.Math.Abs(me.cy - my) <= 220) { hasCloseAlive = true; break; }
+            }
+            long clusterW = (!tdltInstantBlink || hasRival) ? 20L : (hasCloseAlive ? 60L : 140L);
             Mob best = null;
             long bestScore = long.MinValue;
             for (int i = 0; i < mobs.Count; i++)
@@ -340,9 +349,7 @@ namespace Mod.UpSmPro
                 int dist = System.Math.Abs(me.cx - mx) + System.Math.Abs(me.cy - my);
                 int cluster = CountNeighbors(m, mobs, rx, ry);
                 long hpBonus = m.hp <= 1 ? 1200L : (m.maxHp > 0 && m.hp < m.maxHp ? 350L : 0L);
-                long score = tdltInstantBlink
-                    ? cluster * 320L + hpBonus - dist
-                    : cluster * 90L + hpBonus - dist;
+                long score = cluster * clusterW + hpBonus - dist;
                 if (score > bestScore) { bestScore = score; best = m; }
             }
             return best;
@@ -448,7 +455,7 @@ namespace Mod.UpSmPro
             return (rx, ry);
         }
 
-        public static bool FireFastAttack(Char me, Skill skill, Mob primary, List<Mob> allMobs, bool tdltWide, bool fastNoAnim, long gameNowMs, HashSet<int> targetedMobIds = null)
+        public static bool FireFastAttack(Char me, Skill skill, Mob primary, List<Mob> allMobs, bool useTdltMode, bool tdltWide, bool fastNoAnim, long gameNowMs, HashSet<int> targetedMobIds = null)
         {
             if (me == null || skill?.template == null || primary == null) return false;
             targetedMobIds?.Clear();
@@ -485,7 +492,8 @@ namespace Mod.UpSmPro
                 return true;
             }
 
-            int maxTargets = System.Math.Clamp(skill.maxFight, 1, 8);
+            // Luật 17: Không bật TĐLT chỉ gửi đúng 1 mục tiêu trong cmd 54 (chặn kick "Lỗi đa mục tiêu").
+            int maxTargets = (useTdltMode && skill.maxFight > 1) ? System.Math.Clamp(skill.maxFight, 1, 8) : 1;
             (int rx, int ry) = EffectiveSkillRange(skill);
             var vMob = new MyVector();
             vMob.addElement(primary);
@@ -557,15 +565,16 @@ namespace Mod.UpSmPro
             int id = it.template.id;
             int type = it.template.type;
 
-            if (NrbInventory.IsNrbProtectedId(id, cfg.NrbPouchItemIds)) { isRare = true; return true; }
-            // Danh sách đen KHÔNG nhặt theo ID (chuẩn Mod DP): chặn tuyệt đối trước cả PickAll / SKH / PickItemIds
+            // Danh sách KHÔNG nhặt & Tự vứt theo ID: kiểm tra trước cả khóa NRB (hễ người dùng nhập ID nào kể cả 925..931/1958 là bỏ nhặt ngay!)
             if (cfg.IgnorePickItemIds != null && cfg.IgnorePickItemIds.Contains(id)) return false;
+            if (id != 77 && id != 861 && id != 188 && id != 189 && id != 190 && type != 9
+                && cfg.AutoDropItems && cfg.DropItemIds != null && cfg.DropItemIds.Contains(id)
+                && !UpSmProShopAndBag.IsProtectedDropItem(id, type))
+                return false;
+            if (NrbInventory.IsNrbProtectedId(id, cfg.NrbPouchItemIds)) { isRare = true; return true; }
             if (id == 77 || id == 861) { isGem = true; consumesSlot = false; return cfg.AutoPickGems || cfg.PickAll; }
             if (id == 188 || id == 189 || id == 190 || type == 9) { consumesSlot = false; return cfg.AutoPickGold || cfg.PickAll; }
             if (id == UpSmProConfig.ItemGoldBar) { isRare = true; return true; }
-            // Chống vòng lặp vứt xong lại nhặt lên: nếu ID nằm trong danh sách tự vứt (và không phải đồ bảo vệ) -> tuyệt đối bỏ qua!
-            if (cfg.AutoDropItems && cfg.DropItemIds != null && cfg.DropItemIds.Contains(id) && !UpSmProShopAndBag.IsProtectedDropItem(id, type))
-                return false;
             if (cfg.PickItemIds != null && cfg.PickItemIds.Contains(id)) return true;
             // Trang bị rơi (Áo 0, Quần 1, Găng 2, Giày 3, Rađa 4) -> nhặt để kiểm tra SKH / Sao trong túi
             if (type >= 0 && type <= 4 && (cfg.KeepAllSkh || cfg.MinKeepStars > 0)) return true;

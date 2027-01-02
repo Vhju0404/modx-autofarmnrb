@@ -1,6 +1,7 @@
 mod accounts;
 mod bot;
 mod daemon;
+mod fresh_dns;
 mod ipc;
 mod proto;
 mod proxy;
@@ -51,7 +52,7 @@ async fn main() {
     }
 
     if mode != "daemon" {
-        println!("nro-swarm v1.0.1 (MOD X · H TEAM — Auto Farm Bo NR Bang & Gom Tui IOCP)");
+        println!("nro-swarm v1.0.8 (MOD X · H TEAM — Auto Farm Bo NR Bang & Gom Tui IOCP)");
         println!("  --daemon --assets <res_dir>");
         return;
     }

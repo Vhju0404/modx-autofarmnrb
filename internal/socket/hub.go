@@ -41,6 +41,8 @@ type TelemetryPayload struct {
 	MPFull        int64             `json:"mp_full"`
 	Stamina       int               `json:"stamina"`
 	MaxStamina    int               `json:"max_stamina"`
+	TaskID        int               `json:"task_id"`
+	HasGrape      bool              `json:"has_grape"`
 	Power         int64             `json:"power"`
 	Potential     int64             `json:"potential"`
 	Gold          int64             `json:"gold"`

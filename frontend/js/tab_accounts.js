@@ -49,7 +49,7 @@ window.TAB_ACCOUNTS = {
           <button class="btn btn-sm" style="border-color:var(--sky);color:var(--sky)" onclick="TAB_ACCOUNTS.gomSelected()" title="Đưa acc đang tick (hoặc toàn bộ acc có túi) vào hàng đợi gom về Acc Nhận">📦 Gom Ngay</button>
           <button class="btn btn-sm" onclick="TAB_ACCOUNTS.setRoleSelected('farm')" title="Đặt các acc đang tick làm Acc Farm NR Băng">❄️ Đặt Farm</button>
           <button class="btn btn-sm" onclick="TAB_ACCOUNTS.setRoleSelected('receiver')" title="Đặt acc đang tick làm Acc Nhận Kho">📦 Đặt Nhận</button>
-          <button class="btn btn-sm" onclick="MODALS.openBulkMapModal()" title="Gán 1 map chung hoặc rải mỗi acc 1 map">🗺 Gán / Rải Map</button>
+          <button class="btn btn-sm" style="${settings.smart_map_split_enabled ? "border-color:var(--green-hover);color:var(--green-hover)" : ""}" onclick="MODALS.openBulkMapModal()" title="Gán 1 map chung, rải đều hoặc tự quét nhiệm vụ chia map trong danh sách tích sẵn">${settings.smart_map_split_enabled ? `🧠 Rải NV (${(settings.smart_map_pool || []).length} map)` : "🗺 Gán / Rải Map"}</button>
           <button class="btn btn-sm" onclick="MODALS.openSpreadZonesModal()" title="Chia khu đều hoặc tự tách khu">🔀 Chia Khu</button>
           <button class="btn btn-sm" onclick="TAB_ACCOUNTS.resetDailyAll()" title="Reset bộ đếm 2/2 túi & quái ngày cho toàn dàn">↺ Reset NRB Ngày</button>
         </div>
@@ -101,7 +101,9 @@ window.TAB_ACCOUNTS = {
 
       const statusCls = rt.trade_active || rt.boss_rally_active
         ? "badge-warn"
-        : (rt.nrb_daily_done ? "badge-live" : (running ? (rt.paused ? "badge-warn" : "badge-live") : (rt.status === "error" || a.char_id_mismatch ? "badge-die" : "")));
+        : (rt.stamina_empty
+          ? "badge-die"
+          : (rt.nrb_daily_done ? "badge-live" : (running ? (rt.paused ? "badge-warn" : "badge-live") : (rt.status === "error" || a.char_id_mismatch ? "badge-die" : ""))));
       const modeIcon = running ? (rt.running_mode === "headless" ? "👻" : "👁") : "•";
       const proxyText = rt.active_proxy || (a.proxy_mode === "flash" ? "⚡ Flash" : (a.proxy ? "Static" : "Mạng nhà"));
       const zoneTag = a.farm_zone_id >= 0 ? `🔒 K${a.farm_zone_id}` : (settings.farm_zone_id >= 0 ? `K${settings.farm_zone_id}` : "KAuto");
@@ -112,7 +114,13 @@ window.TAB_ACCOUNTS = {
           ? `GD: ${rt.trade_state}`
           : (rt.boss_rally_active
             ? `⚔️ Hội đồng ${rt.boss_rally_name || "Boss"} K${rt.boss_rally_zone}`
-            : (rt.nrb_daily_done && !running ? "Xong 2/2 hôm nay" : (rt.status_text || rt.status || "stopped"))));
+            : (rt.stamina_empty
+              ? "⚡ Hết thể lực"
+              : (rt.nrb_daily_done && !running ? "Xong 2/2 hôm nay" : (rt.status_text || rt.status || "stopped")))));
+      const taskNum = rt.task_id > 0 ? rt.task_id : (a.task_id || 0);
+      const stamTag = !isReceiver && rt.connected && rt.max_stamina > 0
+        ? ` · <span class="${rt.stamina <= 0 ? "text-red" : ""}">TL ${rt.stamina}/${rt.max_stamina}</span>`
+        : (!isReceiver && rt.stamina_empty ? ` · <span class="text-red">TL 0</span>` : "");
 
       return `
         <tr>
@@ -122,7 +130,7 @@ window.TAB_ACCOUNTS = {
               <span>${modeIcon} ${FMT.esc(row.display_label)}</span>
               ${roleBadge}
             </div>
-            <div class="text-muted" style="font-size:11px">${FMT.esc(row.server_name)} · ${FMT.esc(rt.char_name || a.char_name || a.note || "—")}${rt.power > 0 ? ` · ${FMT.num(rt.power)} SM` : ""}</div>
+            <div class="text-muted" style="font-size:11px">${FMT.esc(row.server_name)} · ${FMT.esc(rt.char_name || a.char_name || a.note || "—")}${rt.power > 0 ? ` · ${FMT.num(rt.power)} SM` : ""}${taskNum > 0 ? ` · NV #${taskNum}` : ""}</div>
           </td>
           <td>${nrbColHtml}</td>
           <td>
@@ -131,7 +139,7 @@ window.TAB_ACCOUNTS = {
               ${!isReceiver ? `<button class="btn-xs" title="Đổi nhanh Map & Khu Farm" onclick="TAB_ACCOUNTS.quickZone('${a.id}')">${mapBtnPrefix} ${FMT.esc(effMapName)} (${effMap}) · ${zoneTag}</button>` : ""}
               ${!isReceiver && a.farm_zone_id >= 0 ? `<button class="btn-xs" title="Mở khóa khu K${a.farm_zone_id} về KAuto để đổi khu tự do" onclick="TAB_ACCOUNTS.unlockZone('${a.id}')">🔓</button>` : ""}
             </div>
-            <div class="text-muted mono" style="font-size:10.5px">Túi trống: ${rt.connected ? `${rt.bag_free}/${rt.bag_max || 20}` : `${a.bag_free || 0}`} · ${rt.ram_mb || 0}MB</div>
+            <div class="text-muted mono" style="font-size:10.5px">Túi trống: ${rt.connected ? `${rt.bag_free}/${rt.bag_max || 20}` : `${a.bag_free || 0}`}${stamTag} · ${rt.ram_mb || 0}MB</div>
           </td>
           <td>
             <span class="badge ${statusCls}">${FMT.esc(statusText)}</span>

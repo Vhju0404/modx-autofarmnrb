@@ -8,13 +8,20 @@ namespace Mod.UpSmPro
     public sealed partial class UpSmProEngine
     {
         private const int MaxSameMobMisses = 3;
-        private const long MobMissBlacklistMs = 10_000L;
+        private const long MobMissBlacklistMs = 3_500L;
 
         private UpSmProCombatHelper.AirHoverState airHover;
         private long waitMobSinceAtMs;
 
         private void StepCombat(Char me, List<Mob> mobs, Skill refSkill, bool tdltActive, bool pickedLoot, long nowMs, long gameNowMs)
         {
+            if (combatBackoffUntilAtMs > 0 && nowMs < combatBackoffUntilAtMs)
+            {
+                UpSmProCombatHelper.StepAirHoverKeep(me, ref airHover, nowMs);
+                SetStatus("CombatBackoff", "Tạm nghỉ chống kẹt (0 dame)");
+                return;
+            }
+
             if (mobs.Count == 0)
             {
                 AutoTuner.ClearPendingPreserveConfirmed(lastHitConfirmAtMs);
@@ -78,7 +85,11 @@ namespace Mod.UpSmPro
             if (!sameMob)
                 moveMobStuckTicks = 0;
             if (!sameMob || (lastAttackAtMs > 0 && lastHitConfirmAtMs >= lastAttackAtMs))
+            {
+                if (lastAttackAtMs > 0 && lastHitConfirmAtMs >= lastAttackAtMs)
+                    consecutiveZeroHitMobs = 0;
                 sameMobMissCount = 0;
+            }
             int adx = System.Math.Abs(me.cx - anchorX);
             int ady = System.Math.Abs(me.cy - anchorY);
             bool isFly = UpSmProCombatHelper.IsFlyMob(target);
@@ -92,17 +103,35 @@ namespace Mod.UpSmPro
                 && sameMobMissCount >= 1
                 && (isFly || System.Math.Abs(me.cx - liveX) > 24 || System.Math.Abs(me.cy - liveY) > 24);
             bool releaseStandStill = tdltStandStillCfg
-                && ((isFly && (adx > rx || ady > effRy)) || needFlyResync);
+                && ((isFly && (adx > rx || ady > effRy))
+                    || needFlyResync
+                    || (sameMob && sameMobMissCount >= 2 && (adx > rx || ady > effRy)));
             bool tdltStandStill = tdltStandStillCfg && !releaseStandStill;
 
             if (sameMob && sameMobMissCount >= MaxSameMobMisses)
             {
                 mobWatchdog.Blacklist(target.mobId, nowMs, MobMissBlacklistMs);
-                AutoTuner.ClearPendingPreserveConfirmed(lastHitConfirmAtMs);
-                AutoTuner.ResetMissStreak();
+                consecutiveZeroHitMobs++;
                 sameMobMissCount = 0;
                 moveMobStuckTicks = 0;
                 lastTargetMobId = -1;
+                if (consecutiveZeroHitMobs >= 3)
+                {
+                    combatBackoffUntilAtMs = nowMs + 3_500L;
+                    consecutiveZeroHitMobs = 0;
+                    mobWatchdog.Reset();
+                    AutoTuner.OnZeroHitBreaker(nowMs);
+                    if (!Config.LockZone
+                        && !(TileMap.mapID is 21 or 22 or 23 or 39 or 40 or 41)
+                        && (lastZoneSwitchAtMs == 0 || nowMs - lastZoneSwitchAtMs >= 12_000L))
+                    {
+                        ForceSwitchZone(-1, nowMs);
+                    }
+                    SetStatus("CombatBackoff", "Tạm nghỉ 3.5s (0 dame 3 quái liên tiếp)");
+                    return;
+                }
+                AutoTuner.ClearPendingPreserveConfirmed(lastHitConfirmAtMs);
+                AutoTuner.ResetMissStreak();
                 return;
             }
 
@@ -111,11 +140,13 @@ namespace Mod.UpSmPro
                 if (forceSnapCenter || adx > pickRx || ady > pickRy)
                 {
                     if (pickedLoot) return;
+                    if (!useTdltMode && lastCombatMoveAtMs > 0 && nowMs - lastCombatMoveAtMs < 160L)
+                        return;
                     int targetX = forceSnapCenter ? liveX : anchorX;
                     int targetY = forceSnapCenter ? liveY : anchorY;
                     int standX = (isFly && forceSnapCenter)
                         ? UpSmProCombatHelper.ComputeFlyingStandX(me.cx, targetX, TileMap.pxw, flipSide: true)
-                        : ((tdltBlink || releaseStandStill || isFly)
+                        : ((tdltBlink || releaseStandStill || isFly || UpSmProCombatHelper.HasOtherRivalUnitInMap(me))
                             ? targetX
                             : UpSmProCombatHelper.ComputeClusterStandX(me.cx, targetX, targetY, mobs, rx));
                     int floorY = GameOps.FindFloorY(standX, targetY);
@@ -125,12 +156,13 @@ namespace Mod.UpSmPro
                     bool moved = (tdltBlink || releaseStandStill)
                         ? GameOps.InstantBlinkTo(standX, standY, snapFloor: useSnapFloor)
                         : GameOps.TeleportTo(standX, standY, snapFloor: useSnapFloor, maxHopPx: 96);
+                    if (moved) lastCombatMoveAtMs = nowMs;
 
                     if (!moved || System.Math.Abs(me.cx - targetX) > rx || System.Math.Abs(me.cy - targetY) > effRy)
                     {
                         if (++moveMobStuckTicks >= UpSmProMobWatchdog.MaxMoveStuckTicks)
                         {
-                            mobWatchdog.Blacklist(target.mobId, nowMs);
+                            mobWatchdog.Blacklist(target.mobId, nowMs, MobMissBlacklistMs);
                             moveMobStuckTicks = 0;
                         }
                         AutoTuner.ClearPendingPreserveConfirmed(lastHitConfirmAtMs);
@@ -138,6 +170,11 @@ namespace Mod.UpSmPro
                         return;
                     }
                     moveMobStuckTicks = 0;
+                    if (!useTdltMode)
+                    {
+                        SetStatus("MoveMob", "Áp sát quái");
+                        return;
+                    }
                 }
             }
 
@@ -150,13 +187,27 @@ namespace Mod.UpSmPro
                 return;
             }
 
+            bool willSwitch = me.myskill == null || me.myskill.template == null || me.myskill.template.id != skill.template.id;
+            if (!useTdltMode && lastSkillSwitchAtMs > 0 && nowMs - lastSkillSwitchAtMs < 120L)
+                return;
+
             bool isAuto = string.Equals(Config.AttackPaceMode, "auto", StringComparison.OrdinalIgnoreCase);
-            long minGlobalGap = (isAuto || Config.AttackPaceMode == "turbo") ? 180L : 240L;
+            long minGlobalGap = !useTdltMode
+                ? (willSwitch && me.myskill?.template != null ? System.Math.Max(415L, AutoTuner.DynamicFloorMs) : 220L)
+                : ((isAuto || Config.AttackPaceMode == "turbo") ? 180L : 240L);
             long monoNow = MonoNowMs();
             long effCd = AutoTuner.ComputeCooldownMs(skill.template.id, skill.coolDown, Config.AttackPaceMode);
             long prevSkillMono = lastSkillAttackMonoMs.TryGetValue(skill.skillId, out long prevMono) ? prevMono : -1L;
             if (!IsAttackPacedMono(monoNow, lastAttackMonoMs, prevSkillMono, minGlobalGap, effCd))
                 return;
+
+            if (willSwitch && !useTdltMode)
+            {
+                me.myskill = skill;
+                lastSkillSwitchAtMs = nowMs;
+                Service.gI().selectSkill(skill.template.id);
+                return;
+            }
 
             bool soloZone = BossRadar.CountOtherPlayersInMap() == 0;
             bool inWarmup = nowMs - ModHost.LastMapLoadedAt < 2000L;
@@ -169,18 +220,33 @@ namespace Mod.UpSmPro
             if (sameMob && lastAttackAtMs > 0)
             {
                 if (AutoTuner.ConfirmedHits > prevConfirmed)
+                {
                     sameMobMissCount = 0;
+                    consecutiveZeroHitMobs = 0;
+                }
                 else if (AutoTuner.MissedHits > prevMissed)
                 {
                     sameMobMissCount++;
                     if (sameMobMissCount >= MaxSameMobMisses)
                     {
                         mobWatchdog.Blacklist(target.mobId, nowMs, MobMissBlacklistMs);
+                        consecutiveZeroHitMobs++;
                         AutoTuner.ClearPending();
                         AutoTuner.ResetMissStreak();
                         sameMobMissCount = 0;
                         moveMobStuckTicks = 0;
                         lastTargetMobId = -1;
+                        if (consecutiveZeroHitMobs >= 3)
+                        {
+                            combatBackoffUntilAtMs = nowMs + 3_500L;
+                            consecutiveZeroHitMobs = 0;
+                            mobWatchdog.Reset();
+                            AutoTuner.OnZeroHitBreaker(nowMs);
+                            if (!Config.LockZone && !(TileMap.mapID is 21 or 22 or 23 or 39 or 40 or 41)
+                                && (lastZoneSwitchAtMs == 0 || nowMs - lastZoneSwitchAtMs >= 12_000L))
+                                ForceSwitchZone(-1, nowMs);
+                            SetStatus("CombatBackoff", "Tạm nghỉ 3.5s (0 dame 3 quái liên tiếp)");
+                        }
                         return;
                     }
                 }
@@ -189,7 +255,7 @@ namespace Mod.UpSmPro
             {
                 sameMobMissCount = 0;
             }
-            if (UpSmProCombatHelper.FireFastAttack(me, skill, target, attackPool, tdltStandStill, Config.FastAttackNoAnim, gameNowMs, lastAttackMobIds))
+            if (UpSmProCombatHelper.FireFastAttack(me, skill, target, attackPool, useTdltMode, tdltStandStill, Config.FastAttackNoAnim, gameNowMs, lastAttackMobIds))
             {
                 moveMobStuckTicks = 0;
                 foreach (int mid in lastAttackMobIds)

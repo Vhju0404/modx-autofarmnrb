@@ -12,34 +12,35 @@ namespace Mod.UpSmPro
     {
         public static void Run(Action<string, bool> check)
         {
-            // 1. Pacing safe_pc vs turbo vs auto khớp chuẩn Mod PC
+            // 1. Pacing safe_pc vs turbo vs auto khớp chuẩn Mod PC v2.0.6 & UpSM Pro v2.6.4 (sàn >= 415ms)
             long safePunch = UpSmProCombatHelper.ComputeSkillCooldownMs(0, 300, "safe_pc");
             long safeLong = UpSmProCombatHelper.ComputeSkillCooldownMs(1, 1000, "safe_pc");
             long safeHeal = UpSmProCombatHelper.ComputeSkillCooldownMs(7, 5000, "safe_pc");
             long turboPunch = UpSmProCombatHelper.ComputeSkillCooldownMs(0, 300, "turbo");
-            check("UpSmPro pacing safe_pc (max 415ms, cd*6/5, +500ms) va turbo (max 390ms, cd*1.1)",
-                safePunch == 415 && safeLong == 1200 && safeHeal == 5500 && turboPunch == 390);
+            check("UpSmPro pacing safe_pc & turbo giu san server >= 415ms (+500ms slow skill)",
+                safePunch == 415 && safeLong == 1200 && safeHeal == 5500 && turboPunch == 415);
 
-            // 1b. Balanced AIMD Auto-Tuner v2 (+28ms, 10-shot window, corpse shot tach rieng, clamp 56ms qua doi khu)
+            // 1b. Balanced AIMD Auto-Tuner v2.6.4 (san dong 415..560ms, corpse shot, zero-hit breaker, clamp qua doi khu)
             var tuner = new UpSmProAutoTuner();
             long tNow = 5000;
             for (int i = 0; i < 9; i++)
             {
-                long eff = tuner.ComputeCooldownMs(17, 330, "auto");
+                long eff = tuner.ComputeCooldownMs(0, 600, "auto");
                 tuner.OnAttackSent(tNow, tNow - 10, eff, true, true, false);
                 tNow += eff;
             }
             long expectedTight = UpSmProAutoTuner.InitialExtraMarginMs - 4L;
             bool tightened = tuner.ConfirmedHits == 8 && tuner.ExtraMarginMs == expectedTight
-                && tuner.ComputeCooldownMs(17, 330, "auto") == 330L + expectedTight
+                && tuner.ComputeCooldownMs(0, 600, "auto") == 600L + expectedTight
+                && tuner.ComputeCooldownMs(17, 330, "auto") == UpSmProAutoTuner.InitialServerFloorMs
                 && System.Math.Abs(tuner.AccuracyPct - 100.0) < 0.1;
-            tuner.OnAttackSent(tNow, 0, 330L + expectedTight, true, true, false, prevTargetsDead: true); // xac quai khong phat!
+            tuner.OnAttackSent(tNow, 0, 600L + expectedTight, true, true, false, prevTargetsDead: true); // xac quai khong phat!
             bool corpseSafe = tuner.CorpseShots == 1 && tuner.MissedHits == 0 && tuner.ExtraMarginMs == expectedTight;
-            tNow += 330L + expectedTight;
-            tuner.OnAttackSent(tNow, 0, 330L + expectedTight, true, false, false); // 1 phat miss don le chua phat
+            tNow += 600L + expectedTight;
+            tuner.OnAttackSent(tNow, 0, 600L + expectedTight, true, false, false); // 1 phat miss don le chua phat
             bool crowdedSafe = tuner.ExtraMarginMs == expectedTight;
-            tNow += 330L + expectedTight;
-            tuner.OnAttackSent(tNow, 0, 330L + expectedTight, true, false, false); // truot phat thu 2 lien tiep -> noi +8ms
+            tNow += 600L + expectedTight;
+            tuner.OnAttackSent(tNow, 0, 600L + expectedTight, true, false, false); // truot phat thu 2 lien tiep -> noi +8ms
             bool backedOff = tuner.MissedHits == 2 && tuner.ExtraMarginMs == expectedTight + 8L;
             long learned = tuner.ExtraMarginMs;
             tuner.OnZoneChange();
@@ -48,9 +49,11 @@ namespace Mod.UpSmPro
             tuner.OnZoneChange();
             bool zoneClamped = tuner.ExtraMarginMs == 56;
             tuner.ExtraMarginMs = UpSmProAutoTuner.MinExtraMarginMs;
-            bool clamped = tuner.ComputeCooldownMs(0, 300, "auto") == 306 && tuner.ComputeCooldownMs(7, 5000, "auto") == 5500;
-            check("UpSmProAutoTuner v2 AIMD (+28ms, corpse shot, giu/clamp 56ms qua doi khu, san 306ms)",
-                tightened && corpseSafe && crowdedSafe && backedOff && zoneKept && zoneClamped && clamped);
+            bool clamped = tuner.ComputeCooldownMs(0, 300, "auto") == UpSmProAutoTuner.InitialServerFloorMs && tuner.ComputeCooldownMs(7, 5000, "auto") == 5500;
+            tuner.OnZeroHitBreaker(tNow + 500);
+            bool breakerOk = tuner.DynamicFloorMs == UpSmProAutoTuner.InitialServerFloorMs + 20L;
+            check("UpSmProAutoTuner v2.6.4 AIMD (san dong >=415ms, corpse shot, zero-hit breaker, clamp qua doi khu)",
+                tightened && corpseSafe && crowdedSafe && backedOff && zoneKept && zoneClamped && clamped && breakerOk);
 
             // 2. Stats & ETA calculator
             var stats = new UpSmProStats();
@@ -374,16 +377,20 @@ namespace Mod.UpSmPro
             check("TDLT 0 phut phan biet ro + Vut do blacklist chong nghen + chong nhat lai item da vut",
                 tdltExpCheck && firstPickSlot0 && skipToSlot1 && dropRejectDetect && noRepickDropped);
 
-            // 15. IgnorePickItemIds (chuan Mod DP) + Non-TDLT melee pick <=36px + UpSmProMobWatchdog chong ket quai
+            // 15. IgnorePickItemIds & DropItemIds mo khoa NRB theo y nguoi dung + Non-TDLT melee pick <=36px + MobWatchdog
             var ignCfg = new UpSmProConfig { PickAll = true, KeepAllSkh = true, AutoPickGold = true };
-            using (var doc9 = JsonDocument.Parse("{\"settings\":{\"pick_all\":true,\"ignore_pick_item_ids\":[225,190,10,1958]}}"))
+            using (var doc9 = JsonDocument.Parse("{\"settings\":{\"pick_all\":true,\"ignore_pick_item_ids\":[225,190,10,925,1958]}}"))
                 ignCfg.ApplyWrapper(doc9.RootElement);
             var gJunk = new ItemMap((short)60, (short)225, 100, 100, 0, 0) { template = new ItemTemplate(225, 15, 3, "Mảnh đá vụn", "", 0, 0, 0, 0, true) };
             var gEquip = new ItemMap((short)61, (short)10, 100, 100, 0, 0) { template = new ItemTemplate(10, 0, 3, "Áo vải", "", 0, 0, 0, 0, false) };
             var gNrb = new ItemMap((short)62, (short)1958, 100, 100, 0, 0) { template = new ItemTemplate(1958, 27, 3, "Túi NRB", "", 0, 0, 0, 0, false) };
+            var gNrbBall = new ItemMap((short)63, (short)925, 100, 100, 0, 0) { template = new ItemTemplate(925, 27, 3, "NR Băng 1★", "", 0, 0, 0, 0, false) };
+            var defPickCfg = new UpSmProConfig();
             bool ignBlocksJunk = !UpSmProCombatHelper.ShouldPickItemMap(gJunk, ignCfg, out _, out _, out _)
                 && !UpSmProCombatHelper.ShouldPickItemMap(gEquip, ignCfg, out _, out _, out _)
-                && UpSmProCombatHelper.ShouldPickItemMap(gNrb, ignCfg, out bool nrbRare, out _, out _) && nrbRare;
+                && !UpSmProCombatHelper.ShouldPickItemMap(gNrb, ignCfg, out _, out _, out _)
+                && !UpSmProCombatHelper.ShouldPickItemMap(gNrbBall, ignCfg, out _, out _, out _)
+                && UpSmProCombatHelper.ShouldPickItemMap(gNrb, defPickCfg, out bool nrbRare, out _, out _) && nrbRare;
             bool nonTdltPickStrict = UpSmProLootPicker.DecideActionForItem(80, 0, false, false, 0) == LootStepKind.None
                 && UpSmProLootPicker.DecideActionForItem(30, 10, false, false, 0) == LootStepKind.Picked;
             var wd = new UpSmProMobWatchdog();

@@ -100,6 +100,9 @@ func (m *Manager) applyNrbDailyToRuntimeLocked(rt *model.AccountRuntime, acc mod
 	}
 	target := m.targetPouchesForAccount(acc, cfg)
 	rt.NrbTargetPouches = target
+	if rt.TaskID <= 0 && acc.TaskID > 0 {
+		rt.TaskID = acc.TaskID
+	}
 	if m.daily == nil {
 		return
 	}
@@ -111,12 +114,108 @@ func (m *Manager) applyNrbDailyToRuntimeLocked(rt *model.AccountRuntime, acc mod
 		rt.NrbPouchesGommedToday = rec.NrbPouchesGommed
 		rt.NrbDailyDone = rec.NrbDailyDone || (target > 0 && rec.NrbPouchesEarned >= target)
 		rt.NrbGomDone = rec.NrbGomDone
+		rt.StaminaEmpty = rec.StaminaEmpty
 	} else {
 		rt.NrbMobsToday = 0
 		rt.NrbPouchesToday = 0
 		rt.NrbPouchesGommedToday = 0
 		rt.NrbDailyDone = false
 		rt.NrbGomDone = false
+		rt.StaminaEmpty = false
+	}
+}
+
+// HasStaminaEmpty trả về true nếu acc farm đã báo hết thể lực (không còn nho) trong chu kỳ hôm nay.
+func (m *Manager) HasStaminaEmpty(accountID string) bool {
+	if m.daily == nil {
+		return false
+	}
+	acc, ok := m.store.GetAccountByID(accountID)
+	if !ok || acc.Role == model.RoleReceiver {
+		return false
+	}
+	cfg := m.store.GetSettings()
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.daily.ensureRecordLocked(accountID, acc.Server, now, cfg.DailyResetTime)
+	return rec.StaminaEmpty
+}
+
+// clearStaminaEmptyIfRecovered xóa cờ hết thể lực nếu acc vừa được nạp nho / hồi thể lực > 0.
+func (m *Manager) clearStaminaEmptyIfRecovered(accountID string, acc model.Account) {
+	if m.daily == nil {
+		return
+	}
+	cfg := m.store.GetSettings()
+	now := time.Now()
+	m.mu.Lock()
+	rec := m.daily.ensureRecordLocked(accountID, acc.Server, now, cfg.DailyResetTime)
+	if rec.StaminaEmpty {
+		rec.StaminaEmpty = false
+		m.daily.dirty = true
+		m.daily.saveLocked(true)
+	}
+	if rt, ok := m.runtimes[accountID]; ok {
+		rt.StaminaEmpty = false
+	}
+	m.mu.Unlock()
+}
+
+// HandleStaminaEmpty đánh dấu trạng thái Hết thể lực trên bảng, ghi log/Telegram và (nếu bật) tự dừng + chuyển sang acc tiếp theo.
+func (m *Manager) HandleStaminaEmpty(accountID, reason string) {
+	acc, ok := m.store.GetAccountByID(accountID)
+	if !ok || acc.Role == model.RoleReceiver {
+		return
+	}
+	cfg := m.store.GetSettings()
+	now := time.Now()
+	cleanReason := strings.TrimSpace(reason)
+	if cleanReason == "" {
+		cleanReason = "Hết thể lực (không còn nho)"
+	}
+
+	alreadyMarked := false
+	wasHeadless := true
+	inTrade := false
+
+	m.mu.Lock()
+	rt := m.getOrCreateRuntimeLocked(accountID)
+	inTrade = rt.TradeActive
+	wasHeadless = rt.RunningMode != "visible"
+	if !inTrade {
+		if m.daily != nil {
+			rec := m.daily.ensureRecordLocked(accountID, acc.Server, now, cfg.DailyResetTime)
+			alreadyMarked = rec.StaminaEmpty
+			rec.StaminaEmpty = true
+			m.daily.dirty = true
+			m.daily.saveLocked(true)
+		}
+		rt.StaminaEmpty = true
+		rt.StatusText = "Hết thể lực"
+		appendAccHistoryLocked(rt, "[THỂ LỰC] "+cleanReason)
+	}
+	m.mu.Unlock()
+
+	if inTrade {
+		return
+	}
+	if !alreadyMarked {
+		m.addLog("WARN", acc.Username, "⚡ [HẾT THỂ LỰC] "+cleanReason)
+		m.sendTelegramAlert(fmt.Sprintf("⚡ [MOD X Farm NRB] %s: %s", acc.Username, cleanReason))
+	}
+	m.emitState()
+
+	if cfg.AutoRotateOnNoStamina {
+		m.stopOneInternal(accountID, "hết thể lực (không còn nho)", false)
+		m.mu.Lock()
+		if rt2, ex := m.runtimes[accountID]; ex {
+			rt2.StaminaEmpty = true
+			rt2.StatusText = "Hết thể lực"
+		}
+		m.mu.Unlock()
+		m.emitState()
+		m.tryRotateNextFarmAccount(acc.Server, wasHeadless)
 	}
 }
 
@@ -297,7 +396,7 @@ func (m *Manager) tryRotateNextFarmAccount(preferServer string, headless bool) {
 			if sameSvOnly && preferServer != "" && !strings.EqualFold(a.Server, preferServer) {
 				continue
 			}
-			if m.HasReachedDailyLimit(a.ID) || m.HasReachedNrbDailyGoal(a.ID) {
+			if m.HasReachedDailyLimit(a.ID) || m.HasReachedNrbDailyGoal(a.ID) || m.HasStaminaEmpty(a.ID) {
 				continue
 			}
 			m.mu.RLock()
@@ -356,6 +455,7 @@ func (m *Manager) ResetDailyNrb(accountID string) int {
 		rec.NrbPouchesGommed = 0
 		rec.NrbDailyDone = false
 		rec.NrbGomDone = false
+		rec.StaminaEmpty = false
 		rec.HasObservedPouches = false
 		if rt, ok := m.runtimes[a.ID]; ok {
 			m.applyNrbDailyToRuntimeLocked(rt, *a, cfg, now)

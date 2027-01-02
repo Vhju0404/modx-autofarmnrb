@@ -364,7 +364,8 @@ window.MODALS = {
     const commonMap = cfg.farm_map_id ?? 29;
     const selIds = Array.from(APP_STATE.selectedIds);
     const targetRows = selIds.length > 0 ? accounts.filter((r) => APP_STATE.selectedIds.has(r.account.id)) : accounts;
-    const pickedMaps = [];
+    const pickedMaps = Array.isArray(cfg.smart_map_pool) ? cfg.smart_map_pool.slice() : [];
+    const smartActive = Boolean(cfg.smart_map_split_enabled);
 
     const renderMapChips = (query = "") => {
       const q = NRO_CATALOG.foldVi(query);
@@ -389,7 +390,11 @@ window.MODALS = {
       const box = document.getElementById("mBmPreview");
       if (!box) return;
       if (!pickedMaps.length) {
-        box.innerHTML = `<span class="text-dim">Chưa chọn map nào — bấm vào tên map bên trên để rải xoay vòng (mỗi acc 1 map).</span>`;
+        box.innerHTML = `<span class="text-dim">Chưa chọn map nào — bấm vào tên map bên trên để rải.</span>`;
+        return;
+      }
+      if (mode === "smart") {
+        box.innerHTML = `<span class="badge badge-live">🧠 Đã tích ${pickedMaps.length} map — Acc vào game tự đọc nhiệm vụ, chọn map cao/vắng đi được (né 4 map đầu) &amp; tự tách khu!</span>`;
         return;
       }
       const lines = targetRows.slice(0, 8).map((r, idx) => {
@@ -409,13 +414,14 @@ window.MODALS = {
       <div class="modal-body">
         <p class="text-dim" style="margin-top:0;font-size:12px">
           Phạm vi: <strong>${selIds.length > 0 ? `${selIds.length} acc đang tick chọn` : `Toàn bộ ${accounts.length} acc`}</strong>.
-          Chọn chế độ gán 1 map chung cho cả nhóm hoặc tick nhiều map để rải mỗi acc 1 map.
+          Chọn gán 1 map chung, rải đều cố định hoặc <strong>tự đọc nhiệm vụ chia map</strong> trong danh sách tích sẵn.
         </p>
-        <div style="display:flex;gap:6px;margin-bottom:10px">
-          <button type="button" class="btn btn-sm btn-primary" id="mBmTabSingle">📍 Gán 1 Map Chung</button>
+        <div style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap">
+          <button type="button" class="btn btn-sm ${smartActive ? "" : "btn-primary"}" id="mBmTabSingle">📍 Gán 1 Map Chung</button>
           <button type="button" class="btn btn-sm" id="mBmTabSpread">🔀 Rải Mỗi Acc 1 Map</button>
+          <button type="button" class="btn btn-sm ${smartActive ? "btn-primary" : ""}" id="mBmTabSmart">🧠 Rải Theo Nhiệm Vụ${smartActive ? " (Đang bật)" : ""}</button>
         </div>
-        <div id="mBmSinglePane">
+        <div id="mBmSinglePane" class="${smartActive ? "hidden" : ""}">
           <div class="form-field" style="margin-bottom:6px">
             <label>🔍 Tìm nhanh tên Map</label>
             <input id="mBmSingleSearch" type="text" placeholder="vd: ngục tù, nam kame, thung lũng..." />
@@ -425,10 +431,17 @@ window.MODALS = {
             <select id="mBmSingleSel">${singleOpts}</select>
           </div>
         </div>
-        <div id="mBmSpreadPane" class="hidden">
-          <div style="display:flex;gap:6px;margin-bottom:6px">
-            <input id="mBmSpreadSearch" type="text" placeholder="🔍 Lọc tên map để tick nhanh..." style="flex:1" />
-            <button type="button" class="btn btn-sm" id="mBmClearPicked">Xóa chọn (0)</button>
+        <div id="mBmSpreadPane" class="${smartActive ? "" : "hidden"}">
+          <div id="mBmSmartNote" class="${smartActive ? "" : "hidden"}" style="font-size:11.5px;color:#86efac;margin-bottom:6px">
+            🧠 Acc vào game tự đọc nhiệm vụ tối đa, lọc đúng các map mở được trong danh sách bạn tích (ưu tiên map cao/ít acc, né 4 map đầu) và tự bật tách khu chống trùng.
+          </div>
+          <div style="display:flex;gap:5px;margin-bottom:6px;flex-wrap:wrap">
+            <input id="mBmSpreadSearch" type="text" placeholder="🔍 Lọc tên map để tick nhanh..." style="flex:1;min-width:140px" />
+            <button type="button" class="btn-xs" id="mBmPreMid">+ Map Ngoài 4 Đầu</button>
+            <button type="button" class="btn-xs" id="mBmPreNappa">+ Nappa/Fide</button>
+            <button type="button" class="btn-xs" id="mBmPreFuture">+ Tương Lai</button>
+            <button type="button" class="btn-xs" id="mBmPreCold">+ Cold</button>
+            <button type="button" class="btn btn-sm" id="mBmClearPicked">Xóa chọn (${pickedMaps.length})</button>
           </div>
           <div id="mBmChipBox" style="max-height:200px;overflow-y:auto;border:1px solid var(--border);border-radius:6px;padding:6px">${renderMapChips()}</div>
           <div id="mBmPreview" style="margin-top:8px;font-size:11.5px;display:flex;flex-wrap:wrap;gap:3px"></div>
@@ -437,26 +450,34 @@ window.MODALS = {
           <label class="chk-pill"><input type="checkbox" id="mBmResetGb" checked /> Xóa Goback cũ để acc chạy ngay sang map mới</label>
         </div>
       </div>
-      <div class="modal-footer" style="justify-content:space-between">
-        <button class="btn" id="mBmResetCommonBtn">↺ Trả Về Map Chung</button>
+      <div class="modal-footer" style="justify-content:space-between;flex-wrap:wrap;gap:6px">
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn" id="mBmResetCommonBtn">↺ Trả Về Map Chung</button>
+          ${smartActive ? `<button class="btn btn-danger" id="mBmDisableSmartBtn">⏹ Tắt Rải Theo NV</button>` : ""}
+        </div>
         <div style="display:flex;gap:6px">
           <button class="btn" onclick="MODALS.close()">Đóng</button>
-          <button class="btn btn-primary" id="mBmApplyBtn">🗺 Áp Dụng Ngay</button>
+          <button class="btn btn-primary" id="mBmApplyBtn">${smartActive ? "🧠 Lưu & Bật Rải Theo NV" : "🗺 Áp Dụng Ngay"}</button>
         </div>
       </div>
     `);
 
-    let mode = "single";
+    let mode = smartActive ? "smart" : "single";
     const switchMode = (next) => {
       mode = next;
-      document.getElementById("mBmSinglePane").classList.toggle("hidden", mode !== "single");
-      document.getElementById("mBmSpreadPane").classList.toggle("hidden", mode !== "spread");
+      const isMulti = mode === "spread" || mode === "smart";
+      document.getElementById("mBmSinglePane").classList.toggle("hidden", isMulti);
+      document.getElementById("mBmSpreadPane").classList.toggle("hidden", !isMulti);
+      document.getElementById("mBmSmartNote").classList.toggle("hidden", mode !== "smart");
       document.getElementById("mBmTabSingle").classList.toggle("btn-primary", mode === "single");
       document.getElementById("mBmTabSpread").classList.toggle("btn-primary", mode === "spread");
-      if (mode === "spread") renderPreview();
+      document.getElementById("mBmTabSmart").classList.toggle("btn-primary", mode === "smart");
+      document.getElementById("mBmApplyBtn").textContent = mode === "smart" ? "🧠 Lưu & Bật Rải Theo NV" : "🗺 Áp Dụng Ngay";
+      if (isMulti) renderPreview();
     };
     document.getElementById("mBmTabSingle").onclick = () => switchMode("single");
     document.getElementById("mBmTabSpread").onclick = () => switchMode("spread");
+    document.getElementById("mBmTabSmart").onclick = () => switchMode("smart");
 
     document.getElementById("mBmSingleSearch").oninput = (e) => {
       const sel = document.getElementById("mBmSingleSel");
@@ -479,6 +500,16 @@ window.MODALS = {
         };
       });
     };
+    const addPresetMaps = (arr) => {
+      for (const id of arr) if (!pickedMaps.includes(id)) pickedMaps.push(id);
+      document.getElementById("mBmClearPicked").textContent = `Xóa chọn (${pickedMaps.length})`;
+      rebindChips();
+      renderPreview();
+    };
+    document.getElementById("mBmPreMid").onclick = () => addPresetMaps([27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38]);
+    document.getElementById("mBmPreNappa").onclick = () => addPresetMaps([68, 69, 70, 71, 72, 64, 65, 63, 73, 74, 75, 76, 77, 79, 80, 81, 82, 83]);
+    document.getElementById("mBmPreFuture").onclick = () => addPresetMaps([92, 93, 94, 96, 97, 98, 99, 100]);
+    document.getElementById("mBmPreCold").onclick = () => addPresetMaps([105, 106, 107, 108, 109, 110]);
     document.getElementById("mBmSpreadSearch").oninput = rebindChips;
     document.getElementById("mBmClearPicked").onclick = () => {
       pickedMaps.length = 0;
@@ -487,6 +518,18 @@ window.MODALS = {
       renderPreview();
     };
     rebindChips();
+    if (smartActive) renderPreview();
+
+    const btnDisSmart = document.getElementById("mBmDisableSmartBtn");
+    if (btnDisSmart) {
+      btnDisSmart.onclick = async () => {
+        try {
+          await API.hotAction("all", "smart_spread_maps", { ids: selIds, map_ids: pickedMaps.slice(), enabled: false, reset_goback: false });
+          MODALS.close();
+          FMT.toast("Đã tắt chế độ tự rải map theo nhiệm vụ!", "info");
+        } catch (e) { FMT.toast(e.message, "error"); }
+      };
+    }
 
     document.getElementById("mBmResetCommonBtn").onclick = async () => {
       try {
@@ -499,6 +542,14 @@ window.MODALS = {
     document.getElementById("mBmApplyBtn").onclick = async () => {
       try {
         const reset_goback = document.getElementById("mBmResetGb").checked;
+        if (mode === "smart") {
+          const map_ids = pickedMaps.slice();
+          if (!map_ids.length) return FMT.toast("Hãy tích chọn ít nhất 1 map để rải theo nhiệm vụ", "warn");
+          const r = await API.hotAction("all", "smart_spread_maps", { ids: selIds, map_ids, enabled: true, reset_goback });
+          MODALS.close();
+          FMT.toast(`🧠 Đã bật rải theo NV (${map_ids.length} map): chia ngay ${r.assigned || 0} acc, ${r.waiting || 0} acc chờ vào game đọc NV!`, "success");
+          return;
+        }
         const map_ids = mode === "single"
           ? [parseInt(document.getElementById("mBmSingleSel").value, 10)]
           : pickedMaps.slice();

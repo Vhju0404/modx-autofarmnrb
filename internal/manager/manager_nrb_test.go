@@ -120,25 +120,31 @@ func TestNrbDailyDeltaAndTradePreservesEarned(t *testing.T) {
 	}
 }
 
-func TestNormalizeProtectsNrbItems(t *testing.T) {
+func TestNormalizeAllowsExplicitNrbDropAndIgnoreWhileProtectingUse(t *testing.T) {
 	cfg := model.DefaultSettings()
 	cfg.NrbPouchItemIDs = []int{1958, 2201}
-	cfg.DropItemIDs = []int{1958, 2201, 925, 931, 220}
+	cfg.IgnorePickItemIDs = []int{925, 926, 931, 1958, 225}
+	cfg.DropItemIDs = []int{1958, 2201, 925, 931, 220, model.ItemIDPorata1, model.ItemIDGoldBar}
 	cfg.UseItemIDs = []int{1958, 926, 381}
 	norm := store.NormalizeSettings(cfg)
 
+	// Người dùng chủ động nhập ID NRB vào Không nhặt / Tự vứt -> giữ nguyên, không khóa cứng nữa
+	if len(norm.IgnorePickItemIDs) != 5 {
+		t.Fatalf("expected all 5 explicit IgnorePickItemIDs preserved, got %v", norm.IgnorePickItemIDs)
+	}
+	if len(norm.DropItemIDs) != 5 {
+		t.Fatalf("expected 5 explicit DropItemIDs (NRB+220 allowed, Porata/GoldBar blocked), got %v", norm.DropItemIDs)
+	}
 	for _, id := range norm.DropItemIDs {
-		if id == 1958 || id == 2201 || (id >= 925 && id <= 931) {
-			t.Fatalf("NRB item %d leaked into DropItemIDs: %v", id, norm.DropItemIDs)
+		if id == model.ItemIDPorata1 || id == model.ItemIDGoldBar {
+			t.Fatalf("protected non-NRB item %d leaked into DropItemIDs: %v", id, norm.DropItemIDs)
 		}
 	}
+	// UseItemIDs vẫn bảo vệ túi/viên NRB khỏi bị tự mở nhầm
 	for _, id := range norm.UseItemIDs {
 		if id == 1958 || (id >= 925 && id <= 931) {
 			t.Fatalf("NRB item %d leaked into UseItemIDs: %v", id, norm.UseItemIDs)
 		}
-	}
-	if len(norm.DropItemIDs) != 1 || norm.DropItemIDs[0] != 220 {
-		t.Fatalf("expected [220] in DropItemIDs, got %v", norm.DropItemIDs)
 	}
 	if len(norm.UseItemIDs) != 1 || norm.UseItemIDs[0] != 381 {
 		t.Fatalf("expected [381] in UseItemIDs, got %v", norm.UseItemIDs)

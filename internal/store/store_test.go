@@ -246,12 +246,22 @@ func TestKilisEmptyZoneAndTdltVariants(t *testing.T) {
 		t.Fatalf("TDLT 521/1523/1524 must be protected from drop list, got %v", saved.DropItemIDs)
 	}
 	cfg.IgnorePickItemIDs = []int{1958, 925, 931, 225, 441, 225, 74}
+	cfg.UseItemIDs = []int{1958, 925, 381}
 	saved2, err := st.SaveSettings(cfg)
 	if err != nil {
 		t.Fatalf("save ignore_pick_item_ids failed: %v", err)
 	}
-	if len(saved2.IgnorePickItemIDs) != 3 || saved2.IgnorePickItemIDs[0] != 225 || saved2.IgnorePickItemIDs[1] != 441 || saved2.IgnorePickItemIDs[2] != 74 {
-		t.Fatalf("expected [225 441 74] with NRB protected, got %v", saved2.IgnorePickItemIDs)
+	wantIgn := []int{1958, 925, 931, 225, 441, 74}
+	if len(saved2.IgnorePickItemIDs) != len(wantIgn) {
+		t.Fatalf("v1.0.8 explicit NRB ignore_pick must be preserved (deduped), want %v got %v", wantIgn, saved2.IgnorePickItemIDs)
+	}
+	for i, w := range wantIgn {
+		if saved2.IgnorePickItemIDs[i] != w {
+			t.Fatalf("ignore_pick[%d]: want %d got %d (full=%v)", i, w, saved2.IgnorePickItemIDs[i], saved2.IgnorePickItemIDs)
+		}
+	}
+	if len(saved2.UseItemIDs) != 1 || saved2.UseItemIDs[0] != 381 {
+		t.Fatalf("use_item_ids must still protect NRB IDs (925/1958), got %v", saved2.UseItemIDs)
 	}
 }
 

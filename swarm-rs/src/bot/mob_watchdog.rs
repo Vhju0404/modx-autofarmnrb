@@ -28,6 +28,10 @@ impl MobWatchdog {
         self.blocked_until_ms.insert(mob_id, now_ms + ttl_ms);
     }
 
+    pub fn unblacklist(&mut self, mob_id: u8) {
+        self.blocked_until_ms.remove(&mob_id);
+    }
+
     pub fn is_blocked(&mut self, mob_id: u8, now_ms: i64) -> bool {
         if let Some(&until) = self.blocked_until_ms.get(&mob_id) {
             if now_ms >= until {
@@ -58,6 +62,25 @@ impl MobWatchdog {
 
 /// Di chuyển áp sát quái / tọa độ bằng BFS TileGrid khi farm chay (không TĐLT):
 /// Không cắt xuyên tường/bậc đá gây `RESET_POINT` và tự giảm bước `<= 48px` khi server vừa báo `RESET_POINT`.
+pub fn step_combat_move_bfs_ex(
+    st: &mut SessionState,
+    last_move_ms: &mut i64,
+    dst_x: i16,
+    dst_y: i16,
+    max_hop: i16,
+    min_gap_ms: i64,
+    snap_floor: bool,
+    now_ms: i64,
+    out_pkts: &mut Vec<Packet>,
+) -> bool {
+    if *last_move_ms > 0 && now_ms - *last_move_ms < min_gap_ms {
+        return false;
+    }
+    *last_move_ms = now_ms;
+    let hop = if st.reset_point_count >= 2 { max_hop.min(48) } else { max_hop };
+    teleport_to_capped(st, dst_x, dst_y, snap_floor, hop, out_pkts)
+}
+
 pub fn step_combat_move_bfs(
     st: &mut SessionState,
     last_move_ms: &mut i64,
@@ -67,12 +90,7 @@ pub fn step_combat_move_bfs(
     now_ms: i64,
     out_pkts: &mut Vec<Packet>,
 ) -> bool {
-    if now_ms - *last_move_ms < 95 {
-        return false;
-    }
-    *last_move_ms = now_ms;
-    let hop = if st.reset_point_count >= 2 { 48 } else { 96 };
-    teleport_to_capped(st, dst_x, dst_y, snap_floor, hop, out_pkts)
+    step_combat_move_bfs_ex(st, last_move_ms, dst_x, dst_y, 96, 95, snap_floor, now_ms, out_pkts)
 }
 
 #[cfg(test)]

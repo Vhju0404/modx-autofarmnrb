@@ -4,6 +4,14 @@ window.BAG_PICKER = {
 
   // Bảng ID gốc đối chiếu trực tiếp từ nro-data.json
   dropPresets: [
+    { id: 925, name: "NR Băng 1★" },
+    { id: 926, name: "NR Băng 2★" },
+    { id: 927, name: "NR Băng 3★" },
+    { id: 928, name: "NR Băng 4★" },
+    { id: 929, name: "NR Băng 5★" },
+    { id: 930, name: "NR Băng 6★" },
+    { id: 931, name: "NR Băng 7★" },
+    { id: 1958, name: "Túi NR Băng" },
     { id: 225, name: "Mảnh đá vụn" },
     { id: 220, name: "Đá lục bảo" },
     { id: 221, name: "Đá Saphia" },
@@ -49,19 +57,35 @@ window.BAG_PICKER = {
   },
 
   isProtectedForDrop(id) {
-    if (id === 1958 || (id >= 925 && id <= 931)) return true;
+    // Đã bỏ khóa NRB (925..931, 1958) để khách tự chọn vứt/bỏ nhặt thoải mái; chỉ giữ khóa đồ VIP/sinh tồn.
     if ((id >= 555 && id <= 567) || (id >= 650 && id <= 662) || (id >= 691 && id <= 693) || (id >= 1048 && id <= 1062)) return true;
     if ([454, 921, 1884, 457, 521, 1523, 1524, 193, 194, 211, 212].includes(id)) return true;
-    const detected = APP_STATE.snapshot.detected_nrb_ids || [];
-    const cfgPouches = APP_STATE.snapshot.settings?.nrb_pouch_item_ids || [];
-    return detected.includes(id) || cfgPouches.includes(id);
+    return false;
   },
 
-  isProtectedForIgnore(id) {
-    if (id === 1958 || (id >= 925 && id <= 931)) return true;
-    const detected = APP_STATE.snapshot.detected_nrb_ids || [];
-    const cfgPouches = APP_STATE.snapshot.settings?.nrb_pouch_item_ids || [];
-    return detected.includes(id) || cfgPouches.includes(id);
+  isProtectedForIgnore(_id) {
+    return false;
+  },
+
+  toggleNrbBallsPreset() {
+    if (this._mode !== "ignore" && this._mode !== "drop") return;
+    const inputId = this._inputIdFor(this._mode);
+    const inp = document.getElementById(inputId);
+    if (!inp) return;
+    const ids = this._parseIds(inputId);
+    const nrbBalls = [925, 926, 927, 928, 929, 930, 931];
+    const hasAll = nrbBalls.every((x) => ids.includes(x));
+    const next = hasAll
+      ? ids.filter((x) => !nrbBalls.includes(x))
+      : Array.from(new Set([...ids, ...nrbBalls]));
+    inp.value = next.join(",");
+    if (!hasAll && this._mode === "drop") {
+      const chk = document.getElementById("tDropItems");
+      if (chk && !chk.checked) chk.checked = true;
+    }
+    APP_STATE.dirtyTabs.train = true;
+    this.syncHighlights();
+    FMT.toast(hasAll ? "Đã gỡ 7 viên NR Băng (925–931)" : "Đã thêm nhanh 7 viên NR Băng (925–931) — bấm Lưu & Đồng Bộ Ngay!", "info");
   },
 
   setMode(mode) {
@@ -176,7 +200,10 @@ window.BAG_PICKER = {
         </div>
         ${liveChips}
         <div style="margin-top:8px">
-          <div class="text-dim" style="font-size:11px;margin-bottom:4px">${presetTitle}</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px">
+            <span class="text-dim" style="font-size:11px">${presetTitle}</span>
+            ${(mode === "ignore" || mode === "drop") ? `<button type="button" class="btn-xs" onclick="BAG_PICKER.toggleNrbBallsPreset()">❄️ Chọn/Bỏ nhanh 7 viên NR Băng (925–931)</button>` : ""}
+          </div>
           <div class="skill-chip-grid">${presetChips}</div>
         </div>
       </div>`;

@@ -364,7 +364,20 @@ pub fn pick_best_mob<'a>(
         return in_range;
     }
 
-    // Pha 2: Hết quái trong tầm -> ưu tiên dứt điểm quái 1HP/mất máu, rồi quét mượt theo cụm gần nhất
+    // Pha 2: Hết quái trong tầm -> ưu tiên dứt điểm quái 1HP/mất máu và ăn thẳng quái sống gần nhất,
+    // tuyệt đối không chạy vượt qua con sống sát nách để đuổi cụm xa (tránh hở khu bị đối thủ KS!).
+    let has_rival = st.has_other_rival_unit();
+    let has_close_alive = mobs.iter().any(|m| {
+        let (mx, my) = mob_anchor(m);
+        (st.cx - mx).abs() + (st.cy - my).abs() <= 220
+    });
+    let cluster_w: i64 = if !tdlt_instant_blink || has_rival {
+        20
+    } else if has_close_alive {
+        60
+    } else {
+        140
+    };
     mobs.iter().copied().max_by_key(|m| {
         let (mx, my) = mob_anchor(m);
         let dist = (st.cx - mx).abs() as i64 + (st.cy - my).abs() as i64;
@@ -376,11 +389,7 @@ pub fn pick_best_mob<'a>(
         } else {
             0
         };
-        if tdlt_instant_blink {
-            cluster * 320 + hp_bonus - dist
-        } else {
-            cluster * 90 + hp_bonus - dist
-        }
+        cluster * cluster_w + hp_bonus - dist
     })
 }
 
@@ -409,11 +418,13 @@ pub fn compute_cluster_stand_x(primary: &MobState, mobs: &[&MobState], range_x: 
     center
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn fire_fast_attack(
     st: &mut SessionState,
     sk: &SkillMeta,
     primary: &MobState,
     valid_mobs: &[&MobState],
+    use_tdlt_mode: bool,
     tdlt_wide: bool,
     now_ms: i64,
     out_pkts: &mut Vec<Packet>,
@@ -441,7 +452,12 @@ pub fn fire_fast_attack(
         return;
     }
 
-    let max_targets = (sk.max_fight.clamp(1, 8)) as usize;
+    // Luật 17: Không bật TĐLT chỉ gửi đúng 1 mục tiêu trong cmd 54 (chặn kick "Lỗi đa mục tiêu").
+    let max_targets = if use_tdlt_mode && sk.max_fight > 1 {
+        (sk.max_fight.clamp(1, 8)) as usize
+    } else {
+        1
+    };
     let (rx, ry) = effective_skill_range(sk);
     let mut ids = Vec::with_capacity(max_targets);
     ids.push(primary.mob_id);
@@ -455,7 +471,7 @@ pub fn fire_fast_attack(
                 continue;
             }
             let (mx, my) = mob_anchor(m);
-            if !tdlt_wide && ((mx - st.cx).abs() > rx + 8 || (my - st.cy).abs() > ry + 6) {
+            if !tdlt_wide && ((mx - st.cx).abs() > rx || (my - st.cy).abs() > ry) {
                 continue;
             }
             ids.push(m.mob_id);
@@ -539,16 +555,11 @@ pub fn try_pick_item(
 pub fn should_pick_ground_item(template_id: i16, itype: i8, p: &TrainProfile) -> (bool, bool, bool, bool) {
     let is_gem = template_id == 77 || template_id == 861;
     let is_gold = matches!(template_id, 188..=190) || itype == 9;
-    let is_nrb = crate::bot::nrb_inventory::is_nrb_protected_id(template_id, &p.nrb_pouch_item_ids);
-    // Danh sách KHÔNG nhặt theo ID (kiểu Mod DP): kiểm tra trước PickAll/KeepAllSkh/Vàng/PickItemIds; riêng Túi/NRB luôn được bảo vệ!
-    if !is_nrb && p.ignore_pick_item_ids.contains(&template_id) {
+    // Bỏ khóa NRB khi người dùng chủ động nhập ID vào danh sách KHÔNG nhặt hoặc Tự vứt (kể cả 925..931 / 1958).
+    if p.ignore_pick_item_ids.contains(&template_id) {
         return (false, false, false, true);
     }
-    let is_rare = template_id == ITEM_GOLD_BAR || is_nrb;
-    let is_equip = (0..=4).contains(&itype);
-    // Chống vòng lặp vứt xong lại nhặt lên: nếu ID nằm trong danh sách tự vứt (không phải đồ bảo vệ/hiếm) -> bỏ qua!
-    if !is_rare
-        && !is_gem
+    if !is_gem
         && !is_gold
         && p.auto_drop_items
         && p.drop_item_ids.contains(&template_id)
@@ -556,6 +567,9 @@ pub fn should_pick_ground_item(template_id: i16, itype: i8, p: &TrainProfile) ->
     {
         return (false, false, false, true);
     }
+    let is_nrb = crate::bot::nrb_inventory::is_nrb_protected_id(template_id, &p.nrb_pouch_item_ids);
+    let is_rare = template_id == ITEM_GOLD_BAR || is_nrb;
+    let is_equip = (0..=4).contains(&itype);
     let want = is_rare
         || (is_gem && (p.auto_pick_gems || p.pick_all))
         || (is_gold && (p.auto_pick_gold || p.pick_all))
@@ -631,12 +645,13 @@ pub fn step_tdlt_blink(
 }
 
 /// Di chuyển có giới hạn bước + BFS địa hình chuẩn 1-1 `GameOps.TeleportTo` (chống kẹt bậc cao M10 / dốc / RESET_POINT).
-pub fn step_move_bounded(
+pub fn step_move_bounded_ex(
     st: &mut SessionState,
     last_move_ms: &mut i64,
     dst_x: i16,
     dst_y: i16,
     max_hop: i16,
+    min_gap_ms: i64,
     snap_floor: bool,
     now_ms: i64,
     out_pkts: &mut Vec<Packet>,
@@ -644,7 +659,7 @@ pub fn step_move_bounded(
     if is_reset_point_settling(st.last_reset_point_ms, now_ms) {
         return false;
     }
-    if *last_move_ms > 0 && now_ms - *last_move_ms < 95 {
+    if *last_move_ms > 0 && now_ms - *last_move_ms < min_gap_ms {
         return false;
     }
     *last_move_ms = now_ms;
@@ -655,6 +670,19 @@ pub fn step_move_bounded(
     };
     let _arrived = teleport_to_capped(st, dst_x, dst_y, snap_floor, eff_hop, out_pkts);
     true
+}
+
+pub fn step_move_bounded(
+    st: &mut SessionState,
+    last_move_ms: &mut i64,
+    dst_x: i16,
+    dst_y: i16,
+    max_hop: i16,
+    snap_floor: bool,
+    now_ms: i64,
+    out_pkts: &mut Vec<Packet>,
+) -> bool {
+    step_move_bounded_ex(st, last_move_ms, dst_x, dst_y, max_hop, 95, snap_floor, now_ms, out_pkts)
 }
 
 fn parse_slots(raw: &str) -> Vec<usize> {
@@ -673,115 +701,5 @@ fn parse_slots(raw: &str) -> Vec<usize> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cooldown_matches_mod_pc_safe_and_turbo() {
-        assert_eq!(compute_skill_cooldown_ms(0, 300, "safe_pc"), 415);
-        assert_eq!(compute_skill_cooldown_ms(1, 1000, "safe_pc"), 1200);
-        assert_eq!(compute_skill_cooldown_ms(7, 5000, "safe_pc"), 5500);
-        assert_eq!(compute_skill_cooldown_ms(0, 300, "turbo"), 390);
-    }
-
-    #[test]
-    fn mob_kind_filter_distinguishes_fly_and_ground() {
-        assert!(is_fly_mob_type(4));
-        assert!(is_fly_mob_type(5));
-        assert!(!is_fly_mob_type(1));
-        assert!(matches_mob_kind(4, "fly"));
-        assert!(!matches_mob_kind(1, "fly"));
-        assert!(matches_mob_kind(1, "ground"));
-        assert!(!matches_mob_kind(5, "ground"));
-        assert!(matches_mob_kind(4, "all"));
-        assert!(matches_mob_kind(1, "all"));
-    }
-
-    #[test]
-    fn pick_item_reserves_nrb_free_bag_slots_for_pouch() {
-        let p = TrainProfile::default();
-        let (w_eq, rare_eq, _, slot_eq) = should_pick_ground_item(10, 0, &p);
-        assert!(w_eq && !rare_eq && slot_eq);
-        let (w_gold, _, _, slot_gold) = should_pick_ground_item(188, 9, &p);
-        assert!(w_gold && !slot_gold);
-        let (w_nrb, rare_nrb, _, slot_nrb) = should_pick_ground_item(1958, 27, &p);
-        assert!(w_nrb && rare_nrb && slot_nrb);
-    }
-
-    #[test]
-    fn ignore_pick_item_ids_blocks_even_with_pick_all_but_keeps_nrb() {
-        let mut p = TrainProfile::default();
-        p.pick_all = true;
-        p.auto_pick_gold = true;
-        p.ignore_pick_item_ids = vec![225, 190, 1958, 925];
-        assert!(!should_pick_ground_item(225, 27, &p).0);
-        assert!(!should_pick_ground_item(190, 9, &p).0);
-        assert!(should_pick_ground_item(1958, 27, &p).0);
-        assert!(should_pick_ground_item(925, 27, &p).0);
-    }
-
-    #[test]
-    fn pick_best_mob_prefers_in_range_then_densest_cluster_for_tdlt() {
-        let mut st = SessionState::default();
-        st.cx = 100;
-        st.cy = 360;
-        let m_far_solo = MobState { mob_id: 1, template_id: 1, hp: 1000, max_hp: 1000, x: 400, y: 360, x_first: 400, y_first: 360, status: 5, level_boss: 0, is_boss: false, is_die: false };
-        let m_cluster_a = MobState { mob_id: 2, template_id: 1, hp: 1000, max_hp: 1000, x: 900, y: 360, x_first: 900, y_first: 360, status: 5, level_boss: 0, is_boss: false, is_die: false };
-        let m_cluster_b = MobState { mob_id: 3, template_id: 1, hp: 1000, max_hp: 1000, x: 940, y: 360, x_first: 940, y_first: 360, status: 5, level_boss: 0, is_boss: false, is_die: false };
-        let m_cluster_c = MobState { mob_id: 4, template_id: 1, hp: 1000, max_hp: 1000, x: 980, y: 360, x_first: 980, y_first: 360, status: 5, level_boss: 0, is_boss: false, is_die: false };
-        let list = [&m_far_solo, &m_cluster_a, &m_cluster_b, &m_cluster_c];
-        // TĐLT blink -> nhảy thẳng vào cụm 3 con ở 900..980 thay vì con lẻ ở 400
-        let picked = pick_best_mob(&st, &list, 140, 100, true).unwrap();
-        assert!(matches!(picked.mob_id, 2 | 3 | 4));
-        // Nếu có 1 con nằm ngay trong tầm -> ưu tiên dứt điểm luôn không nhảy
-        let m_near = MobState { mob_id: 5, template_id: 1, hp: 500, max_hp: 1000, x: 150, y: 360, x_first: 150, y_first: 360, status: 5, level_boss: 0, is_boss: false, is_die: false };
-        let list2 = [&m_far_solo, &m_cluster_a, &m_cluster_b, &m_cluster_c, &m_near];
-        let picked2 = pick_best_mob(&st, &list2, 140, 100, true).unwrap();
-        assert_eq!(picked2.mob_id, 5);
-    }
-
-    #[test]
-    fn ks_gold_hp_threshold_and_rival_gating_rules() {
-        assert!(is_mob_above_ks_threshold(1000, 1000, 50));
-        assert!(is_mob_above_ks_threshold(500, 1000, 50)); // == 50% vẫn đánh tiếp
-        assert!(!is_mob_above_ks_threshold(499, 1000, 50)); // < 50% bỏ qua
-        assert!(is_mob_above_ks_threshold(1, 1000, 0)); // 0 = tắt
-
-        let mut st = SessionState::default();
-        st.char_id = 123;
-        st.cx = 100;
-        st.cy = 360;
-        let m_low = MobState { mob_id: 1, template_id: 1, hp: 400, max_hp: 1000, x: 110, y: 360, x_first: 110, y_first: 360, status: 5, level_boss: 0, is_boss: false, is_die: false };
-        let m_half = MobState { mob_id: 2, template_id: 1, hp: 520, max_hp: 1000, x: 115, y: 360, x_first: 115, y_first: 360, status: 5, level_boss: 0, is_boss: false, is_die: false };
-        let m_fresh = MobState { mob_id: 3, template_id: 1, hp: 1000, max_hp: 1000, x: 130, y: 360, x_first: 130, y_first: 360, status: 5, level_boss: 0, is_boss: false, is_die: false };
-        let all = [&m_low, &m_half, &m_fresh];
-
-        // 1. Có đối thủ ĐỨNG NHÌN (rival_attack_until_ms = 0) -> KHÔNG kích KS, vẫn đánh bình thường
-        st.others.push(crate::state::OtherCharState {
-            char_id: 456, clan_id: -1, name: "Rival".into(), gender: 0, type_pk: 0, hp: 10_000, max_hp: 10_000, x: 200, y: 360, is_die: false,
-        });
-        let (p_afk, pool_afk, ks_afk) = select_combat_target(&st, &all, 100, 100, true, 50, 5000).unwrap();
-        assert!(!ks_afk);
-        assert_eq!(pool_afk.len(), 3);
-        assert!(matches!(p_afk.mob_id, 1 | 2)); // normal prefers injured mob in range
-
-        // 2. Đối thủ vừa đánh quái (cmd=54) -> kích KS: bỏ m_low (<50%), ưu tiên m_fresh (100%) trước m_half (52%)
-        assert!(!st.is_rival_attacker(123));
-        assert!(!st.is_rival_attacker(-123));
-        assert!(st.is_rival_attacker(456));
-        assert!(st.is_rival_attacker(-456));
-        st.rival_attack_until_ms = 5000 + RIVAL_ATTACK_WINDOW_MS;
-        let (p_ks, pool_ks, ks_on) = select_combat_target(&st, &all, 100, 100, true, 50, 6000).unwrap();
-        assert!(ks_on);
-        assert_eq!(pool_ks.len(), 2);
-        assert!(!pool_ks.iter().any(|m| m.mob_id == 1));
-        assert_eq!(p_ks.mob_id, 3);
-
-        // 3. Toàn bộ quái đã < 50% -> fallback dứt điểm con ít máu nhất chống đứng chờ
-        let m_low2 = MobState { mob_id: 4, template_id: 1, hp: 200, max_hp: 1000, x: 200, y: 360, x_first: 200, y_first: 360, status: 5, level_boss: 0, is_boss: false, is_die: false };
-        let only_low = [&m_low, &m_low2];
-        let (p_fb, _, ks_fb) = select_combat_target(&st, &only_low, 100, 100, true, 50, 6000).unwrap();
-        assert!(ks_fb);
-        assert_eq!(p_fb.mob_id, 4);
-    }
-}
+#[path = "combat_tests.rs"]
+mod tests;

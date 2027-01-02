@@ -400,10 +400,8 @@ pub fn is_slot_allowed_to_drop(st: &SessionState, slot_idx: i8, p: &TrainProfile
         return false;
     };
     let t = meta.item_type;
-    if is_protected_drop_item(it.template_id, t)
-        || crate::bot::nrb_inventory::is_nrb_protected_id(it.template_id, &p.nrb_pouch_item_ids)
-        || is_skh_slot(it)
-    {
+    // Bỏ khóa NRB khi người dùng chủ động thêm ID NRB (925..931 / 1958) vào danh sách Tự vứt; vẫn khóa chặt đồ sinh tồn/VIP/SKH.
+    if is_protected_drop_item(it.template_id, t) || is_skh_slot(it) {
         return false;
     }
     if (0..=4).contains(&t)
